@@ -1,4 +1,4 @@
--- PLAYER ESP (BOXES + SKELETONS) + AIMBOT + NO RECOIL
+-- PLAYER ESP (BOXES + SKELETONS) + AIMBOT + NO RECOIL + POTATO GRAPHICS
 -- LocalScript | StarterPlayerScripts (or executor autoexec)
 -- F1 = menu | END = shutdown | Hold RIGHT CLICK = aim at nearest visible target in FOV
 -- NoRecoil binds at high render priority so it runs AFTER the game's recoil script
@@ -8,6 +8,7 @@ local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local TweenService = game:GetService("TweenService")
 local HttpService = game:GetService("HttpService")
+local Lighting = game:GetService("Lighting")
 
 local LocalPlayer = Players.LocalPlayer
 
@@ -42,6 +43,7 @@ local Settings = {
 
     NoRecoil = false,
     RecoilStrength = 1.0, -- 0..1.2, % of recoil to cancel (1.0 = full)
+    PotatoGraphics = false,
 
     FOV = 120,
     Smoothness = 10
@@ -181,6 +183,221 @@ local function loadSettings()
 end
 
 loadSettings()
+
+-- ── POTATO GRAPHICS (FPS BOOST) ────────────────────────────────────────────
+local potatoSavedLighting = nil
+local potatoSavedTerrain = nil
+local potatoSavedQuality = nil
+local potatoSavedInstances = setmetatable({}, { __mode = "k" })
+local potatoDescConn = nil
+local potatoToken = 0
+
+local EFFECT_CLASSES = {
+    BloomEffect = true,
+    BlurEffect = true,
+    ColorCorrectionEffect = true,
+    DepthOfFieldEffect = true,
+    SunRaysEffect = true,
+    Clouds = true,
+}
+
+local PARTICLE_CLASSES = {
+    ParticleEmitter = true,
+    Trail = true,
+    Smoke = true,
+    Fire = true,
+    Sparkles = true,
+    Beam = true,
+}
+
+local function applyPotatoToInstance(inst)
+    if not inst or not inst.Parent then return end
+
+    if inst:IsA("BasePart") and not inst:IsA("Terrain") then
+        if not potatoSavedInstances[inst] then
+            potatoSavedInstances[inst] = {
+                Type = "Part",
+                Material = inst.Material,
+                Reflectance = inst.Reflectance,
+                CastShadow = inst.CastShadow,
+            }
+        end
+        inst.Material = Enum.Material.SmoothPlastic
+        inst.Reflectance = 0
+        inst.CastShadow = false
+    elseif inst:IsA("Decal") or inst:IsA("Texture") then
+        if not potatoSavedInstances[inst] then
+            potatoSavedInstances[inst] = {
+                Type = "Decal",
+                Transparency = inst.Transparency,
+            }
+        end
+        inst.Transparency = 1
+    elseif PARTICLE_CLASSES[inst.ClassName] then
+        if not potatoSavedInstances[inst] then
+            potatoSavedInstances[inst] = {
+                Type = "Toggle",
+                Enabled = inst.Enabled,
+            }
+        end
+        inst.Enabled = false
+    elseif inst:IsA("Explosion") then
+        if not potatoSavedInstances[inst] then
+            potatoSavedInstances[inst] = {
+                Type = "Explosion",
+                Visible = inst.Visible,
+            }
+        end
+        inst.Visible = false
+    end
+end
+
+local function applyPotatoToLightingItem(inst)
+    if EFFECT_CLASSES[inst.ClassName] then
+        if not potatoSavedInstances[inst] then
+            potatoSavedInstances[inst] = {
+                Type = "Toggle",
+                Enabled = inst.Enabled,
+            }
+        end
+        inst.Enabled = false
+    end
+end
+
+local function setPotatoGraphics(enabled)
+    potatoToken += 1
+    local myToken = potatoToken
+
+    if potatoDescConn then
+        pcall(function()
+            potatoDescConn:Disconnect()
+        end)
+        potatoDescConn = nil
+    end
+
+    if enabled then
+        if not potatoSavedLighting then
+            potatoSavedLighting = {
+                GlobalShadows = Lighting.GlobalShadows,
+                FogEnd = Lighting.FogEnd,
+                EnvironmentDiffuseScale = Lighting.EnvironmentDiffuseScale,
+                EnvironmentSpecularScale = Lighting.EnvironmentSpecularScale,
+            }
+        end
+        pcall(function()
+            Lighting.GlobalShadows = false
+            Lighting.FogEnd = 9e9
+            Lighting.EnvironmentDiffuseScale = 0
+            Lighting.EnvironmentSpecularScale = 0
+        end)
+
+        for _, inst in ipairs(Lighting:GetDescendants()) do
+            applyPotatoToLightingItem(inst)
+        end
+        local cam = workspace.CurrentCamera
+        if cam then
+            for _, inst in ipairs(cam:GetDescendants()) do
+                applyPotatoToLightingItem(inst)
+            end
+        end
+
+        local terrain = workspace:FindFirstChildOfClass("Terrain")
+        if terrain then
+            if not potatoSavedTerrain then
+                potatoSavedTerrain = {
+                    WaterWaveSize = terrain.WaterWaveSize,
+                    WaterWaveSpeed = terrain.WaterWaveSpeed,
+                    WaterReflectance = terrain.WaterReflectance,
+                    WaterTransparency = terrain.WaterTransparency,
+                }
+            end
+            pcall(function()
+                terrain.WaterWaveSize = 0
+                terrain.WaterWaveSpeed = 0
+                terrain.WaterReflectance = 0
+                terrain.WaterTransparency = 0
+            end)
+        end
+
+        pcall(function()
+            local renderSettings = settings().Rendering
+            if potatoSavedQuality == nil then
+                potatoSavedQuality = renderSettings.QualityLevel
+            end
+            renderSettings.QualityLevel = Enum.QualityLevel.Level01
+        end)
+
+        potatoDescConn = trackConn(workspace.DescendantAdded:Connect(function(inst)
+            if not isShutdown and Settings.PotatoGraphics then
+                applyPotatoToInstance(inst)
+            end
+        end))
+
+        task.spawn(function()
+            local descendants = workspace:GetDescendants()
+            for i, inst in ipairs(descendants) do
+                if isShutdown or not Settings.PotatoGraphics or myToken ~= potatoToken then
+                    return
+                end
+                applyPotatoToInstance(inst)
+                if i % 400 == 0 then
+                    task.wait()
+                end
+            end
+        end)
+    else
+        if potatoSavedLighting then
+            pcall(function()
+                Lighting.GlobalShadows = potatoSavedLighting.GlobalShadows
+                Lighting.FogEnd = potatoSavedLighting.FogEnd
+                Lighting.EnvironmentDiffuseScale = potatoSavedLighting.EnvironmentDiffuseScale
+                Lighting.EnvironmentSpecularScale = potatoSavedLighting.EnvironmentSpecularScale
+            end)
+            potatoSavedLighting = nil
+        end
+
+        local terrain = workspace:FindFirstChildOfClass("Terrain")
+        if terrain and potatoSavedTerrain then
+            pcall(function()
+                terrain.WaterWaveSize = potatoSavedTerrain.WaterWaveSize
+                terrain.WaterWaveSpeed = potatoSavedTerrain.WaterWaveSpeed
+                terrain.WaterReflectance = potatoSavedTerrain.WaterReflectance
+                terrain.WaterTransparency = potatoSavedTerrain.WaterTransparency
+            end)
+            potatoSavedTerrain = nil
+        end
+
+        if potatoSavedQuality ~= nil then
+            pcall(function()
+                settings().Rendering.QualityLevel = potatoSavedQuality
+            end)
+            potatoSavedQuality = nil
+        end
+
+        for inst, saved in pairs(potatoSavedInstances) do
+            if inst and inst.Parent then
+                pcall(function()
+                    if saved.Type == "Part" then
+                        inst.Material = saved.Material
+                        inst.Reflectance = saved.Reflectance
+                        inst.CastShadow = saved.CastShadow
+                    elseif saved.Type == "Decal" then
+                        inst.Transparency = saved.Transparency
+                    elseif saved.Type == "Toggle" then
+                        inst.Enabled = saved.Enabled
+                    elseif saved.Type == "Explosion" then
+                        inst.Visible = saved.Visible
+                    end
+                end)
+            end
+        end
+        potatoSavedInstances = setmetatable({}, { __mode = "k" })
+    end
+end
+
+if Settings.PotatoGraphics then
+    setPotatoGraphics(true)
+end
 
 local Objects = {}
 local Aiming = false
@@ -1142,6 +1359,9 @@ addToggle(MiscPage, 10, "No recoil", "NoRecoil")
 addSlider(MiscPage, 20, "Recoil cancel", "RecoilStrength", 0, 1.2, 0.05, function(v)
     return math.floor(v * 100 + 0.5) .. "%"
 end)
+addToggle(MiscPage, 25, "Potato graphics", "PotatoGraphics", function(enabled)
+    setPotatoGraphics(enabled)
+end)
 addInfoRow(MiscPage, 30, "Menu key", "F1")
 addInfoRow(MiscPage, 40, "Aim key", "RMB")
 addInfoRow(MiscPage, 45, "Shutdown key", "END")
@@ -1394,6 +1614,10 @@ local function shutdownCheat()
         saveSettings()
     end
 
+    if Settings.PotatoGraphics then
+        setPotatoGraphics(false)
+    end
+
     pcall(function()
         RunService:UnbindFromRenderStep("NoRecoil")
     end)
@@ -1596,7 +1820,7 @@ trackConn(RunService.RenderStepped:Connect(function()
 
     if Settings.Aimbot and Aiming then
         StatusLabel.Text = "status: aiming (" .. string.lower(Settings.AimMethod) .. ")"
-    elseif Settings.ESP or Settings.Aimbot or Settings.NoRecoil then
+    elseif Settings.ESP or Settings.Aimbot or Settings.NoRecoil or Settings.PotatoGraphics then
         StatusLabel.Text = "status: active"
     else
         StatusLabel.Text = "status: idle"
