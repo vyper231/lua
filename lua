@@ -11,10 +11,6 @@ local Lighting = game:GetService("Lighting")
 
 local LocalPlayer = Players.LocalPlayer
 
-pcall(function()
-    LocalPlayer.CameraMode = Enum.CameraMode.Classic
-end)
-
 local Settings = {
     ESP = true,
     Boxes = true,
@@ -38,6 +34,8 @@ local Settings = {
     MinDistance = 0,            -- studs (minimum distance to lock onto a player)
     MaxDistance = 500,          -- studs (maximum distance to lock onto a player)
     ShowFOV = true,
+    FOVFill = true,
+    FOVFillOpacity = 0.08,
     FOVColor = Color3.fromRGB(232, 232, 232),
 
     PotatoGraphics = false,
@@ -57,6 +55,9 @@ local hasFolderIO = (type(isfolder) == "function" and type(makefolder) == "funct
 local hasIsFile = (type(isfile) == "function")
 
 local isShutdown = false
+local isLoaded = false
+local isAuthenticated = false
+local featuresActivated = false
 local connections = {}
 
 local function trackConn(conn)
@@ -325,7 +326,7 @@ local function setPotatoGraphics(enabled)
         end)
 
         potatoDescConn = trackConn(workspace.DescendantAdded:Connect(function(inst)
-            if not isShutdown and Settings.PotatoGraphics then
+            if not isShutdown and isAuthenticated and Settings.PotatoGraphics then
                 applyPotatoToInstance(inst)
             end
         end))
@@ -333,7 +334,7 @@ local function setPotatoGraphics(enabled)
         task.spawn(function()
             local descendants = workspace:GetDescendants()
             for i, inst in ipairs(descendants) do
-                if isShutdown or not Settings.PotatoGraphics or myToken ~= potatoToken then
+                if isShutdown or not isAuthenticated or not Settings.PotatoGraphics or myToken ~= potatoToken then
                     return
                 end
                 applyPotatoToInstance(inst)
@@ -392,10 +393,6 @@ local function setPotatoGraphics(enabled)
     end
 end
 
-if Settings.PotatoGraphics then
-    setPotatoGraphics(true)
-end
-
 local Objects = {}
 local Aiming = false
 
@@ -451,6 +448,9 @@ local Theme = {
     ToggleOff  = Color3.fromRGB(34, 34, 34),  -- #222222
     ToggleBdr  = Color3.fromRGB(58, 58, 58),  -- #3a3a3a
     Track      = Color3.fromRGB(32, 32, 32),
+    Error      = Color3.fromRGB(255, 65, 65),
+    Success    = Color3.fromRGB(80, 225, 135),
+    PurpleGlow = Color3.fromRGB(156, 88, 255),
 }
 
 local ColorPalette = {
@@ -499,6 +499,315 @@ local function applySciFiFont(lbl, weight)
     end)
 end
 
+local function addScanlineOverlay(parent, heightPx, zIndex)
+    local overlay = Instance.new("Frame")
+    overlay.Size = UDim2.fromScale(1, 1)
+    overlay.BackgroundTransparency = 1
+    overlay.ZIndex = zIndex or 20
+    overlay.Parent = parent
+
+    for sy = 0, heightPx, 3 do
+        local line = Instance.new("Frame")
+        line.Position = UDim2.fromOffset(0, sy)
+        line.Size = UDim2.new(1, 0, 0, 1)
+        line.BackgroundColor3 = Theme.TextWhite
+        line.BackgroundTransparency = 0.965
+        line.BorderSizePixel = 0
+        line.Parent = overlay
+    end
+
+    return overlay
+end
+
+-- Shared animated logo builder (purple slit-eyes + moving mist bars + scan sweep)
+local function createAnimatedLogo(parent, pos, sizePx)
+    local s = sizePx / 36
+
+    local tile = Instance.new("Frame")
+    tile.Size = UDim2.fromOffset(sizePx, sizePx)
+    tile.Position = pos
+    tile.BackgroundColor3 = Color3.fromRGB(11, 11, 13)
+    tile.BorderSizePixel = 0
+    tile.ClipsDescendants = true
+    tile.Parent = parent
+    addCorner(tile, math.max(4, math.floor(6 * s + 0.5)))
+    addStroke(tile, Color3.fromRGB(48, 48, 54), 1)
+
+    local sweepH = math.max(2, math.floor(3 * s + 0.5))
+    local scanSweep = Instance.new("Frame")
+    scanSweep.Position = UDim2.fromOffset(0, 0)
+    scanSweep.Size = UDim2.new(1, 0, 0, sweepH)
+    scanSweep.BackgroundColor3 = Color3.fromRGB(140, 105, 190)
+    scanSweep.BackgroundTransparency = 0.86
+    scanSweep.BorderSizePixel = 0
+    scanSweep.ZIndex = 1
+    scanSweep.Parent = tile
+
+    local eyeW = math.floor(10 * s + 0.5)
+    local eyeH = math.floor(7 * s + 0.5)
+    local eyeBlinkH = math.max(2, math.floor(2 * s + 0.5))
+    local pupilW = math.max(2, math.floor(2 * s + 0.5))
+    local pupilH = math.floor(5 * s + 0.5)
+    local pupilBlinkH = math.max(1, math.floor(1 * s + 0.5))
+
+    local function createEye(centerX, centerY, tiltDeg, pupilOffsetX)
+        local cx = math.floor(centerX * s + 0.5)
+        local cy = math.floor(centerY * s + 0.5)
+
+        local holder = Instance.new("Frame")
+        holder.AnchorPoint = Vector2.new(0.5, 0.5)
+        holder.Position = UDim2.fromOffset(cx, cy)
+        holder.Size = UDim2.fromOffset(eyeW, eyeH)
+        holder.Rotation = tiltDeg
+        holder.BackgroundTransparency = 1
+        holder.ZIndex = 2
+        holder.Parent = tile
+
+        local redGhost = Instance.new("Frame")
+        redGhost.Position = UDim2.fromOffset(-math.max(1, math.floor(1 * s + 0.5)), math.max(1, math.floor(1 * s + 0.5)))
+        redGhost.Size = UDim2.fromScale(1, 1)
+        redGhost.BackgroundColor3 = Color3.fromRGB(220, 36, 52)
+        redGhost.BorderSizePixel = 0
+        redGhost.Parent = holder
+        addCorner(redGhost, math.max(1, math.floor(2 * s + 0.5)))
+
+        local purpleBody = Instance.new("Frame")
+        purpleBody.Size = UDim2.fromScale(1, 1)
+        purpleBody.BackgroundColor3 = Color3.fromRGB(156, 88, 255)
+        purpleBody.BorderSizePixel = 0
+        purpleBody.Parent = holder
+        addCorner(purpleBody, math.max(1, math.floor(2 * s + 0.5)))
+
+        local pupil = Instance.new("Frame")
+        pupil.AnchorPoint = Vector2.new(0.5, 0.5)
+        pupil.Position = UDim2.fromScale(pupilOffsetX, 0.5)
+        pupil.Size = UDim2.fromOffset(pupilW, pupilH)
+        pupil.BackgroundColor3 = Color3.fromRGB(10, 10, 12)
+        pupil.BorderSizePixel = 0
+        pupil.Parent = purpleBody
+
+        return {
+            Holder = holder,
+            RedGhost = redGhost,
+            Pupil = pupil,
+            BaseX = cx,
+            BaseY = cy,
+        }
+    end
+
+    local leftEye  = createEye(11, 11, 13, 0.56)
+    local rightEye = createEye(25, 11, -13, 0.44)
+
+    local mistBars = {}
+    local barH = math.max(2, math.floor(2 * s + 0.5))
+    local mistConfigs = {
+        { y = 19, w = 18, baseX = 4,  amp = 4, speed = 1.6, phase = 0.0 },
+        { y = 23, w = 22, baseX = 11, amp = 5, speed = 2.0, phase = 1.5 },
+        { y = 27, w = 20, baseX = 5,  amp = 4, speed = 1.8, phase = 3.1 },
+        { y = 31, w = 14, baseX = 10, amp = 4, speed = 1.5, phase = 4.6 },
+    }
+
+    for _, cfg in ipairs(mistConfigs) do
+        local scaledCfg = {
+            y = math.floor(cfg.y * s + 0.5),
+            w = math.floor(cfg.w * s + 0.5),
+            baseX = math.floor(cfg.baseX * s + 0.5),
+            amp = cfg.amp * s,
+            speed = cfg.speed,
+            phase = cfg.phase,
+        }
+
+        local barHolder = Instance.new("Frame")
+        barHolder.Position = UDim2.fromOffset(scaledCfg.baseX, scaledCfg.y)
+        barHolder.Size = UDim2.fromOffset(scaledCfg.w, barH)
+        barHolder.BackgroundTransparency = 1
+        barHolder.ZIndex = 2
+        barHolder.Parent = tile
+
+        local redEdge = Instance.new("Frame")
+        redEdge.Position = UDim2.fromOffset(-math.max(1, math.floor(1 * s + 0.5)), 0)
+        redEdge.Size = UDim2.fromScale(1, 1)
+        redEdge.BackgroundColor3 = Color3.fromRGB(220, 38, 54)
+        redEdge.BorderSizePixel = 0
+        redEdge.Parent = barHolder
+        addCorner(redEdge, 99)
+
+        local whiteBar = Instance.new("Frame")
+        whiteBar.Size = UDim2.fromScale(1, 1)
+        whiteBar.BackgroundColor3 = Color3.fromRGB(238, 238, 240)
+        whiteBar.BorderSizePixel = 0
+        whiteBar.Parent = barHolder
+        addCorner(whiteBar, 99)
+
+        table.insert(mistBars, {
+            Holder = barHolder,
+            RedEdge = redEdge,
+            Cfg = scaledCfg,
+        })
+    end
+
+    for sy = 1, sizePx - 1, 2 do
+        local scan = Instance.new("Frame")
+        scan.Position = UDim2.fromOffset(0, sy)
+        scan.Size = UDim2.new(1, 0, 0, 1)
+        scan.BackgroundColor3 = Color3.fromRGB(8, 8, 10)
+        scan.BackgroundTransparency = 0.65
+        scan.BorderSizePixel = 0
+        scan.ZIndex = 4
+        scan.Parent = tile
+    end
+
+    return {
+        Tile = tile,
+        ScanSweep = scanSweep,
+        SweepH = sweepH,
+        SizePx = sizePx,
+        Scale = s,
+        EyeW = eyeW,
+        EyeH = eyeH,
+        EyeBlinkH = eyeBlinkH,
+        PupilW = pupilW,
+        PupilH = pupilH,
+        PupilBlinkH = pupilBlinkH,
+        Eyes = { leftEye, rightEye },
+        MistBars = mistBars,
+    }
+end
+
+local function updateAnimatedLogo(logo, now)
+    local s = logo.Scale
+    local cycle = now % 6.0
+    local isGlitch = (cycle < 0.22)
+    local isBlink = (cycle >= 1.40 and cycle < 1.56) or (cycle >= 4.10 and cycle < 4.26)
+
+    logo.ScanSweep.Position = UDim2.fromOffset(
+        0,
+        ((now * 16 * s) % (logo.SizePx + logo.SweepH)) - logo.SweepH
+    )
+
+    local eyeH = isBlink and logo.EyeBlinkH or logo.EyeH
+    local pupilH = isBlink and logo.PupilBlinkH or logo.PupilH
+    local glitchUnit = math.max(2, math.floor(2 * s + 0.5))
+    local glitchX = isGlitch and ((math.floor(now * 60) % 2 == 0) and glitchUnit or -glitchUnit) or 0
+    local redShift = isGlitch and -glitchUnit or -math.max(1, math.floor(1 * s + 0.5))
+    local redDrop = math.max(1, math.floor(1 * s + 0.5))
+
+    for idx, eye in ipairs(logo.Eyes) do
+        local dir = (idx == 1) and 1 or -1
+        eye.Holder.Position = UDim2.fromOffset(eye.BaseX + glitchX * dir, eye.BaseY)
+        eye.Holder.Size = UDim2.fromOffset(logo.EyeW, eyeH)
+        eye.RedGhost.Position = UDim2.fromOffset(redShift, redDrop)
+        eye.Pupil.Size = UDim2.fromOffset(logo.PupilW, pupilH)
+    end
+
+    for i, bar in ipairs(logo.MistBars) do
+        local cfg = bar.Cfg
+        local sway = math.sin(now * cfg.speed + cfg.phase) * cfg.amp
+        local jx = isGlitch and (((i % 2 == 0) and glitchUnit or -glitchUnit)) or 0
+        bar.Holder.Position = UDim2.fromOffset(cfg.baseX + sway + jx, cfg.y)
+        bar.RedEdge.Position = UDim2.fromOffset(redShift, 0)
+    end
+end
+
+-- Reusable glitch title builder for Loader, Login, and Main windows
+local function createGlitchTitle(parent, pos, size, textSize)
+    local container = Instance.new("Frame")
+    container.Position = pos
+    container.Size = size
+    container.BackgroundTransparency = 1
+    container.Parent = parent
+
+    local function makeText(holder, color, yOff)
+        local lbl = Instance.new("TextLabel")
+        lbl.Position = UDim2.fromOffset(0, yOff or 0)
+        lbl.Size = UDim2.new(1, 0, 0, size.Y.Offset)
+        lbl.BackgroundTransparency = 1
+        lbl.Text = "HIDDENMIST SCRIPTZ"
+        lbl.TextColor3 = color
+        lbl.TextSize = textSize
+        lbl.TextXAlignment = Enum.TextXAlignment.Left
+        lbl.Parent = holder
+        applySciFiFont(lbl, Enum.FontWeight.Heavy)
+        return lbl
+    end
+
+    local mainLbl = makeText(container, Theme.TextWhite, 0)
+
+    local function makeSlice(sliceY, sliceH, color)
+        local clip = Instance.new("Frame")
+        clip.Position = UDim2.fromOffset(0, sliceY)
+        clip.Size = UDim2.new(1, 0, 0, sliceH)
+        clip.BackgroundTransparency = 1
+        clip.ClipsDescendants = true
+        clip.Visible = false
+        clip.Parent = container
+        return clip, makeText(clip, color, -sliceY)
+    end
+
+    local s1Y = math.max(3, math.floor(size.Y.Offset * 0.18))
+    local s2Y = math.max(10, math.floor(size.Y.Offset * 0.57))
+    local sliceH = math.max(4, math.floor(size.Y.Offset * 0.18))
+
+    local s1Clip, s1Lbl = makeSlice(s1Y, sliceH, Color3.fromRGB(122, 122, 122))
+    local s2Clip, s2Lbl = makeSlice(s2Y, sliceH, Color3.fromRGB(255, 255, 255))
+
+    return {
+        Main = mainLbl,
+        S1Clip = s1Clip,
+        S1Lbl = s1Lbl,
+        S1Y = s1Y,
+        S2Clip = s2Clip,
+        S2Lbl = s2Lbl,
+        S2Y = s2Y,
+    }
+end
+
+local function updateGlitchTitle(gt, tx, transp, shift1, shift2, step)
+    gt.Main.Position = UDim2.fromOffset(tx, 0)
+    gt.Main.TextTransparency = transp
+    gt.S1Clip.Visible = (step % 3 == 0)
+    gt.S1Lbl.Position = UDim2.fromOffset(shift1, -gt.S1Y)
+    gt.S2Clip.Visible = (step % 4 == 2)
+    gt.S2Lbl.Position = UDim2.fromOffset(shift2, -gt.S2Y)
+end
+
+local function attachDrag(dragHandle, targetFrame)
+    local dragging, dragStart, startPos
+    dragHandle.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = targetFrame.Position
+        end
+    end)
+    trackConn(UserInputService.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
+            or input.UserInputType == Enum.UserInputType.Touch) then
+            local delta = input.Position - dragStart
+            targetFrame.Position = UDim2.new(
+                startPos.X.Scale, startPos.X.Offset + delta.X,
+                startPos.Y.Scale, startPos.Y.Offset + delta.Y
+            )
+        end
+    end))
+    trackConn(UserInputService.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+        end
+    end))
+end
+
+local function maskUsername(name)
+    local len = #name
+    if len <= 1 then
+        return name
+    end
+    local maskCount = math.min(3, len - 1)
+    return string.sub(name, 1, 1) .. string.rep("*", maskCount) .. string.sub(name, 2 + maskCount)
+end
+
 -- ── GUI ROOT ───────────────────────────────────────────────────────────────
 local Gui = Instance.new("ScreenGui")
 Gui.Name = "HiddenMist Scriptz"
@@ -516,16 +825,441 @@ ESPContainer.Parent = Gui
 
 local Main = Instance.new("Frame")
 Main.Name = "MainWindow"
+Main.AnchorPoint = Vector2.new(0.5, 0.5)
 Main.Size = UDim2.fromOffset(720, 480)
-Main.Position = UDim2.new(0.5, -360, 0.5, -240)
+Main.Position = UDim2.fromScale(0.5, 0.5)
 Main.BackgroundColor3 = Theme.Bg
 Main.BorderSizePixel = 0
 Main.ClipsDescendants = true
 Main.Active = true
+Main.Visible = false
 Main.ZIndex = 10
 Main.Parent = Gui
 addCorner(Main, 6)
-addStroke(Main, Theme.Border, 1)
+local MainStroke = addStroke(Main, Theme.Border, 1)
+
+local MainScale = Instance.new("UIScale")
+MainScale.Scale = 0.86
+MainScale.Parent = Main
+
+-- CRT scan sweep used when opening/closing the main menu
+local ShutterSweep = Instance.new("Frame")
+ShutterSweep.Name = "ShutterSweep"
+ShutterSweep.Size = UDim2.new(1, 0, 0, 26)
+ShutterSweep.Position = UDim2.fromOffset(0, -26)
+ShutterSweep.BackgroundColor3 = Theme.PurpleGlow
+ShutterSweep.BackgroundTransparency = 0.65
+ShutterSweep.BorderSizePixel = 0
+ShutterSweep.Visible = false
+ShutterSweep.ZIndex = 22
+ShutterSweep.Parent = Main
+
+local shutterGrad = Instance.new("UIGradient")
+shutterGrad.Rotation = 90
+shutterGrad.Transparency = NumberSequence.new({
+    NumberSequenceKeypoint.new(0, 1),
+    NumberSequenceKeypoint.new(0.5, 0),
+    NumberSequenceKeypoint.new(1, 1),
+})
+shutterGrad.Parent = ShutterSweep
+
+-- ── LOADING SCREEN (MATCHES MENU THEME) ────────────────────────────────────
+local Loader = Instance.new("Frame")
+Loader.Name = "LoadingWindow"
+Loader.AnchorPoint = Vector2.new(0.5, 0.5)
+Loader.Size = UDim2.fromOffset(400, 214)
+Loader.Position = UDim2.fromScale(0.5, 0.5)
+Loader.BackgroundColor3 = Theme.Bg
+Loader.BorderSizePixel = 0
+Loader.ClipsDescendants = true
+Loader.ZIndex = 30
+Loader.Parent = Gui
+addCorner(Loader, 6)
+addStroke(Loader, Theme.Border, 1)
+
+local LoaderScale = Instance.new("UIScale")
+LoaderScale.Scale = 0.94
+LoaderScale.Parent = Loader
+
+local LoaderTop = Instance.new("Frame")
+LoaderTop.Size = UDim2.new(1, 0, 0, 32)
+LoaderTop.BackgroundColor3 = Theme.BgTopFoot
+LoaderTop.BorderSizePixel = 0
+LoaderTop.Parent = Loader
+makeDivider(Loader, UDim2.fromOffset(0, 32), UDim2.new(1, 0, 0, 1), Theme.BorderSub)
+
+local LoaderBootTag = Instance.new("TextLabel")
+LoaderBootTag.Position = UDim2.fromOffset(12, 0)
+LoaderBootTag.Size = UDim2.new(0.6, -12, 1, 0)
+LoaderBootTag.BackgroundTransparency = 1
+LoaderBootTag.Text = "// boot_sequence"
+LoaderBootTag.TextColor3 = Theme.TextDim
+LoaderBootTag.Font = Enum.Font.RobotoMono
+LoaderBootTag.TextSize = 10
+LoaderBootTag.TextXAlignment = Enum.TextXAlignment.Left
+LoaderBootTag.Parent = LoaderTop
+
+local LoaderVersionPill = Instance.new("TextLabel")
+LoaderVersionPill.AnchorPoint = Vector2.new(1, 0.5)
+LoaderVersionPill.Position = UDim2.new(1, -12, 0.5, 0)
+LoaderVersionPill.Size = UDim2.fromOffset(34, 16)
+LoaderVersionPill.BackgroundColor3 = Theme.Accent
+LoaderVersionPill.Text = "v1.0"
+LoaderVersionPill.TextColor3 = Theme.AccentDark
+LoaderVersionPill.Font = Enum.Font.RobotoMono
+LoaderVersionPill.TextSize = 10
+LoaderVersionPill.Parent = LoaderTop
+addCorner(LoaderVersionPill, 3)
+
+local LoaderBody = Instance.new("Frame")
+LoaderBody.Position = UDim2.fromOffset(0, 33)
+LoaderBody.Size = UDim2.new(1, 0, 1, -60)
+LoaderBody.BackgroundTransparency = 1
+LoaderBody.Parent = Loader
+
+local LoaderLogo = createAnimatedLogo(LoaderBody, UDim2.fromOffset(18, 18), 54)
+local LoaderGlitchTitle = createGlitchTitle(
+    LoaderBody,
+    UDim2.fromOffset(84, 21),
+    UDim2.new(1, -98, 0, 28),
+    16
+)
+
+local LoaderCreditLabel = Instance.new("TextLabel")
+LoaderCreditLabel.Position = UDim2.fromOffset(84, 51)
+LoaderCreditLabel.Size = UDim2.new(1, -98, 0, 18)
+LoaderCreditLabel.BackgroundTransparency = 1
+LoaderCreditLabel.Text = "Made By Vyper"
+LoaderCreditLabel.TextColor3 = Theme.TextMuted
+LoaderCreditLabel.TextSize = 11
+LoaderCreditLabel.TextXAlignment = Enum.TextXAlignment.Left
+LoaderCreditLabel.Parent = LoaderBody
+applySciFiFont(LoaderCreditLabel, Enum.FontWeight.Bold)
+
+makeDivider(LoaderBody, UDim2.fromOffset(18, 86), UDim2.new(1, -36, 0, 1), Theme.Divider)
+
+local LoaderStepLabel = Instance.new("TextLabel")
+LoaderStepLabel.Position = UDim2.fromOffset(18, 98)
+LoaderStepLabel.Size = UDim2.new(0.75, -18, 0, 16)
+LoaderStepLabel.BackgroundTransparency = 1
+LoaderStepLabel.Text = "// initializing..."
+LoaderStepLabel.TextColor3 = Theme.TextMuted
+LoaderStepLabel.Font = Enum.Font.RobotoMono
+LoaderStepLabel.TextSize = 11
+LoaderStepLabel.TextXAlignment = Enum.TextXAlignment.Left
+LoaderStepLabel.Parent = LoaderBody
+
+local LoaderPercentLabel = Instance.new("TextLabel")
+LoaderPercentLabel.Position = UDim2.new(0.75, 0, 0, 98)
+LoaderPercentLabel.Size = UDim2.new(0.25, -18, 0, 16)
+LoaderPercentLabel.BackgroundTransparency = 1
+LoaderPercentLabel.Text = "0%"
+LoaderPercentLabel.TextColor3 = Theme.TextWhite
+LoaderPercentLabel.Font = Enum.Font.RobotoMono
+LoaderPercentLabel.TextSize = 11
+LoaderPercentLabel.TextXAlignment = Enum.TextXAlignment.Right
+LoaderPercentLabel.Parent = LoaderBody
+
+local LoaderTrack = Instance.new("Frame")
+LoaderTrack.Position = UDim2.fromOffset(18, 122)
+LoaderTrack.Size = UDim2.new(1, -36, 0, 6)
+LoaderTrack.BackgroundColor3 = Theme.Track
+LoaderTrack.BorderSizePixel = 0
+LoaderTrack.ClipsDescendants = true
+LoaderTrack.Parent = LoaderBody
+addCorner(LoaderTrack, 3)
+
+local LoaderFill = Instance.new("Frame")
+LoaderFill.Size = UDim2.fromScale(0, 1)
+LoaderFill.BackgroundColor3 = Theme.Accent
+LoaderFill.BorderSizePixel = 0
+LoaderFill.Parent = LoaderTrack
+addCorner(LoaderFill, 3)
+
+local LoaderFillCap = Instance.new("Frame")
+LoaderFillCap.AnchorPoint = Vector2.new(1, 0)
+LoaderFillCap.Position = UDim2.fromScale(1, 0)
+LoaderFillCap.Size = UDim2.new(0, 4, 1, 0)
+LoaderFillCap.BackgroundColor3 = Theme.TextWhite
+LoaderFillCap.BorderSizePixel = 0
+LoaderFillCap.Parent = LoaderFill
+
+makeDivider(Loader, UDim2.new(0, 0, 1, -27), UDim2.new(1, 0, 0, 1), Theme.BorderSub)
+
+local LoaderFooter = Instance.new("Frame")
+LoaderFooter.Position = UDim2.new(0, 0, 1, -26)
+LoaderFooter.Size = UDim2.new(1, 0, 0, 26)
+LoaderFooter.BackgroundColor3 = Theme.BgTopFoot
+LoaderFooter.BorderSizePixel = 0
+LoaderFooter.Parent = Loader
+
+local LoaderStatusText = Instance.new("TextLabel")
+LoaderStatusText.Position = UDim2.fromOffset(12, 0)
+LoaderStatusText.Size = UDim2.new(0.5, -12, 1, 0)
+LoaderStatusText.BackgroundTransparency = 1
+LoaderStatusText.Text = "status: loading"
+LoaderStatusText.TextColor3 = Theme.TextDim
+LoaderStatusText.Font = Enum.Font.RobotoMono
+LoaderStatusText.TextSize = 10
+LoaderStatusText.TextXAlignment = Enum.TextXAlignment.Left
+LoaderStatusText.Parent = LoaderFooter
+
+local LoaderBrandFooter = Instance.new("TextLabel")
+LoaderBrandFooter.Position = UDim2.new(0.5, 0, 0, 0)
+LoaderBrandFooter.Size = UDim2.new(0.5, -12, 1, 0)
+LoaderBrandFooter.BackgroundTransparency = 1
+LoaderBrandFooter.Text = "hiddenmist scriptz"
+LoaderBrandFooter.TextColor3 = Theme.TextDim
+LoaderBrandFooter.Font = Enum.Font.RobotoMono
+LoaderBrandFooter.TextSize = 10
+LoaderBrandFooter.TextXAlignment = Enum.TextXAlignment.Right
+LoaderBrandFooter.Parent = LoaderFooter
+
+addScanlineOverlay(Loader, 214, 35)
+
+-- ── LOGIN WINDOW (SMALL MENU MATCHING MAIN MENU) ───────────────────────────
+local LoginWindow = Instance.new("Frame")
+LoginWindow.Name = "LoginWindow"
+LoginWindow.AnchorPoint = Vector2.new(0.5, 0.5)
+LoginWindow.Size = UDim2.fromOffset(360, 266)
+LoginWindow.Position = UDim2.fromScale(0.5, 0.5)
+LoginWindow.BackgroundColor3 = Theme.Bg
+LoginWindow.BorderSizePixel = 0
+LoginWindow.ClipsDescendants = true
+LoginWindow.Active = true
+LoginWindow.Visible = false
+LoginWindow.ZIndex = 25
+LoginWindow.Parent = Gui
+addCorner(LoginWindow, 6)
+addStroke(LoginWindow, Theme.Border, 1)
+
+local LoginScale = Instance.new("UIScale")
+LoginScale.Scale = 0.94
+LoginScale.Parent = LoginWindow
+
+local LoginTop = Instance.new("Frame")
+LoginTop.Size = UDim2.new(1, 0, 0, 32)
+LoginTop.BackgroundColor3 = Theme.BgTopFoot
+LoginTop.BorderSizePixel = 0
+LoginTop.Parent = LoginWindow
+makeDivider(LoginWindow, UDim2.fromOffset(0, 32), UDim2.new(1, 0, 0, 1), Theme.BorderSub)
+
+local LoginTag = Instance.new("TextLabel")
+LoginTag.Position = UDim2.fromOffset(12, 0)
+LoginTag.Size = UDim2.new(0.6, -12, 1, 0)
+LoginTag.BackgroundTransparency = 1
+LoginTag.Text = "// auth_required"
+LoginTag.TextColor3 = Theme.TextDim
+LoginTag.Font = Enum.Font.RobotoMono
+LoginTag.TextSize = 10
+LoginTag.TextXAlignment = Enum.TextXAlignment.Left
+LoginTag.Parent = LoginTop
+
+local LoginVersionPill = Instance.new("TextLabel")
+LoginVersionPill.AnchorPoint = Vector2.new(1, 0.5)
+LoginVersionPill.Position = UDim2.new(1, -12, 0.5, 0)
+LoginVersionPill.Size = UDim2.fromOffset(34, 16)
+LoginVersionPill.BackgroundColor3 = Theme.Accent
+LoginVersionPill.Text = "v1.0"
+LoginVersionPill.TextColor3 = Theme.AccentDark
+LoginVersionPill.Font = Enum.Font.RobotoMono
+LoginVersionPill.TextSize = 10
+LoginVersionPill.Parent = LoginTop
+addCorner(LoginVersionPill, 3)
+
+attachDrag(LoginTop, LoginWindow)
+
+local LoginBody = Instance.new("Frame")
+LoginBody.Position = UDim2.fromOffset(0, 33)
+LoginBody.Size = UDim2.new(1, 0, 1, -60)
+LoginBody.BackgroundTransparency = 1
+LoginBody.Parent = LoginWindow
+
+local LoginLogo = createAnimatedLogo(LoginBody, UDim2.fromOffset(16, 14), 36)
+local LoginGlitchTitle = createGlitchTitle(
+    LoginBody,
+    UDim2.fromOffset(62, 13),
+    UDim2.new(1, -76, 0, 24),
+    15
+)
+
+local LoginSubLabel = Instance.new("TextLabel")
+LoginSubLabel.Position = UDim2.fromOffset(62, 36)
+LoginSubLabel.Size = UDim2.new(1, -76, 0, 14)
+LoginSubLabel.BackgroundTransparency = 1
+LoginSubLabel.Text = "Made By Vyper"
+LoginSubLabel.TextColor3 = Theme.TextMuted
+LoginSubLabel.TextSize = 10
+LoginSubLabel.TextXAlignment = Enum.TextXAlignment.Left
+LoginSubLabel.Parent = LoginBody
+applySciFiFont(LoginSubLabel, Enum.FontWeight.Bold)
+
+makeDivider(LoginBody, UDim2.fromOffset(16, 60), UDim2.new(1, -32, 0, 1), Theme.Divider)
+
+-- Username field (auto-typed with masked Roblox username)
+local UserComment = Instance.new("TextLabel")
+UserComment.Position = UDim2.fromOffset(16, 68)
+UserComment.Size = UDim2.new(1, -32, 0, 14)
+UserComment.BackgroundTransparency = 1
+UserComment.Text = "// username"
+UserComment.TextColor3 = Theme.TextDim
+UserComment.Font = Enum.Font.RobotoMono
+UserComment.TextSize = 10
+UserComment.TextXAlignment = Enum.TextXAlignment.Left
+UserComment.Parent = LoginBody
+
+local UserBoxFrame = Instance.new("Frame")
+UserBoxFrame.Position = UDim2.fromOffset(16, 84)
+UserBoxFrame.Size = UDim2.new(1, -32, 0, 28)
+UserBoxFrame.BackgroundColor3 = Theme.BgElevated
+UserBoxFrame.BorderSizePixel = 0
+UserBoxFrame.Parent = LoginBody
+addCorner(UserBoxFrame, 4)
+local UserStroke = addStroke(UserBoxFrame, Theme.BorderSub, 1)
+
+local UsernameBox = Instance.new("TextBox")
+UsernameBox.Position = UDim2.fromOffset(10, 0)
+UsernameBox.Size = UDim2.new(1, -20, 1, 0)
+UsernameBox.BackgroundTransparency = 1
+UsernameBox.Text = ""
+UsernameBox.PlaceholderText = "username..."
+UsernameBox.PlaceholderColor3 = Theme.TextDim
+UsernameBox.TextColor3 = Theme.Text
+UsernameBox.Font = Enum.Font.RobotoMono
+UsernameBox.TextSize = 12
+UsernameBox.TextXAlignment = Enum.TextXAlignment.Left
+UsernameBox.ClearTextOnFocus = false
+UsernameBox.TextEditable = false
+UsernameBox.Parent = UserBoxFrame
+
+-- Password field (masked with * via display overlay)
+local PassComment = Instance.new("TextLabel")
+PassComment.Position = UDim2.fromOffset(16, 118)
+PassComment.Size = UDim2.new(1, -32, 0, 14)
+PassComment.BackgroundTransparency = 1
+PassComment.Text = "// password"
+PassComment.TextColor3 = Theme.TextDim
+PassComment.Font = Enum.Font.RobotoMono
+PassComment.TextSize = 10
+PassComment.TextXAlignment = Enum.TextXAlignment.Left
+PassComment.Parent = LoginBody
+
+local PassBoxFrame = Instance.new("Frame")
+PassBoxFrame.Position = UDim2.fromOffset(16, 134)
+PassBoxFrame.Size = UDim2.new(1, -32, 0, 28)
+PassBoxFrame.BackgroundColor3 = Theme.BgElevated
+PassBoxFrame.BorderSizePixel = 0
+PassBoxFrame.Parent = LoginBody
+addCorner(PassBoxFrame, 4)
+local PassStroke = addStroke(PassBoxFrame, Theme.BorderSub, 1)
+
+local PasswordDisplay = Instance.new("TextLabel")
+PasswordDisplay.Position = UDim2.fromOffset(10, 0)
+PasswordDisplay.Size = UDim2.new(1, -20, 1, 0)
+PasswordDisplay.BackgroundTransparency = 1
+PasswordDisplay.Text = "enter password..."
+PasswordDisplay.TextColor3 = Theme.TextDim
+PasswordDisplay.Font = Enum.Font.RobotoMono
+PasswordDisplay.TextSize = 12
+PasswordDisplay.TextXAlignment = Enum.TextXAlignment.Left
+PasswordDisplay.ClipsDescendants = true
+PasswordDisplay.ZIndex = 2
+PasswordDisplay.Parent = PassBoxFrame
+
+local PasswordBox = Instance.new("TextBox")
+PasswordBox.Position = UDim2.fromOffset(10, 0)
+PasswordBox.Size = UDim2.new(1, -20, 1, 0)
+PasswordBox.BackgroundTransparency = 1
+PasswordBox.Text = ""
+PasswordBox.PlaceholderText = ""
+PasswordBox.TextTransparency = 1
+PasswordBox.TextColor3 = Theme.TextWhite
+PasswordBox.Font = Enum.Font.RobotoMono
+PasswordBox.TextSize = 12
+PasswordBox.TextXAlignment = Enum.TextXAlignment.Left
+PasswordBox.ClearTextOnFocus = false
+PasswordBox.ZIndex = 3
+PasswordBox.Parent = PassBoxFrame
+
+local function refreshPasswordDisplay()
+    local text = PasswordBox.Text
+    if #text == 0 then
+        PasswordDisplay.Text = "enter password..."
+        PasswordDisplay.TextColor3 = Theme.TextDim
+    else
+        local charCount = utf8.len(text) or #text
+        PasswordDisplay.Text = string.rep("*", charCount)
+        PasswordDisplay.TextColor3 = Theme.TextWhite
+    end
+end
+
+PasswordBox:GetPropertyChangedSignal("Text"):Connect(refreshPasswordDisplay)
+PasswordBox.Focused:Connect(function()
+    if not isAuthenticated then
+        PassStroke.Color = Theme.Accent
+    end
+end)
+PasswordBox.FocusLost:Connect(function()
+    if not isAuthenticated then
+        PassStroke.Color = Theme.BorderSub
+    end
+end)
+
+-- Login button
+local LoginBtn = Instance.new("TextButton")
+LoginBtn.Position = UDim2.fromOffset(16, 170)
+LoginBtn.Size = UDim2.new(1, -32, 0, 28)
+LoginBtn.BackgroundColor3 = Theme.Accent
+LoginBtn.Text = "LOGIN"
+LoginBtn.TextColor3 = Theme.AccentDark
+LoginBtn.Font = Enum.Font.RobotoMono
+LoginBtn.TextSize = 12
+LoginBtn.AutoButtonColor = false
+LoginBtn.Parent = LoginBody
+addCorner(LoginBtn, 4)
+
+LoginBtn.MouseEnter:Connect(function()
+    if LoginBtn.Active then
+        LoginBtn.BackgroundColor3 = Theme.TextWhite
+    end
+end)
+LoginBtn.MouseLeave:Connect(function()
+    LoginBtn.BackgroundColor3 = Theme.Accent
+end)
+
+-- Login Footer Bar
+makeDivider(LoginWindow, UDim2.new(0, 0, 1, -27), UDim2.new(1, 0, 0, 1), Theme.BorderSub)
+
+local LoginFooter = Instance.new("Frame")
+LoginFooter.Position = UDim2.new(0, 0, 1, -26)
+LoginFooter.Size = UDim2.new(1, 0, 0, 26)
+LoginFooter.BackgroundColor3 = Theme.BgTopFoot
+LoginFooter.BorderSizePixel = 0
+LoginFooter.Parent = LoginWindow
+
+local LoginStatusText = Instance.new("TextLabel")
+LoginStatusText.Position = UDim2.fromOffset(12, 0)
+LoginStatusText.Size = UDim2.new(0.55, -12, 1, 0)
+LoginStatusText.BackgroundTransparency = 1
+LoginStatusText.Text = "status: awaiting auth"
+LoginStatusText.TextColor3 = Theme.TextDim
+LoginStatusText.Font = Enum.Font.RobotoMono
+LoginStatusText.TextSize = 10
+LoginStatusText.TextXAlignment = Enum.TextXAlignment.Left
+LoginStatusText.Parent = LoginFooter
+
+local LoginBrandFooter = Instance.new("TextLabel")
+LoginBrandFooter.Position = UDim2.new(0.55, 0, 0, 0)
+LoginBrandFooter.Size = UDim2.new(0.45, -12, 1, 0)
+LoginBrandFooter.BackgroundTransparency = 1
+LoginBrandFooter.Text = "hiddenmist scriptz"
+LoginBrandFooter.TextColor3 = Theme.TextDim
+LoginBrandFooter.Font = Enum.Font.RobotoMono
+LoginBrandFooter.TextSize = 10
+LoginBrandFooter.TextXAlignment = Enum.TextXAlignment.Right
+LoginBrandFooter.Parent = LoginFooter
+
+addScanlineOverlay(LoginWindow, 266, 28)
 
 -- ── TOP SECTION (.top: brand + meta) ───────────────────────────────────────
 local TopSection = Instance.new("Frame")
@@ -536,159 +1270,15 @@ TopSection.Parent = Main
 makeDivider(Main, UDim2.fromOffset(0, 82), UDim2.new(1, 0, 0, 1), Theme.BorderSub)
 
 -- Animated Logo Tile (purple slit-eyes + moving mist bars + scan sweep)
-local LogoTile = Instance.new("Frame")
-LogoTile.Size = UDim2.fromOffset(36, 36)
-LogoTile.Position = UDim2.fromOffset(12, 7)
-LogoTile.BackgroundColor3 = Color3.fromRGB(11, 11, 13)
-LogoTile.BorderSizePixel = 0
-LogoTile.ClipsDescendants = true
-LogoTile.Parent = TopSection
-addCorner(LogoTile, 6)
-addStroke(LogoTile, Color3.fromRGB(48, 48, 54), 1)
-
-local LogoScanSweep = Instance.new("Frame")
-LogoScanSweep.Position = UDim2.fromOffset(0, 0)
-LogoScanSweep.Size = UDim2.new(1, 0, 0, 3)
-LogoScanSweep.BackgroundColor3 = Color3.fromRGB(140, 105, 190)
-LogoScanSweep.BackgroundTransparency = 0.86
-LogoScanSweep.BorderSizePixel = 0
-LogoScanSweep.ZIndex = 1
-LogoScanSweep.Parent = LogoTile
-
-local function createEye(centerX, centerY, tiltDeg, pupilOffsetX)
-    local holder = Instance.new("Frame")
-    holder.AnchorPoint = Vector2.new(0.5, 0.5)
-    holder.Position = UDim2.fromOffset(centerX, centerY)
-    holder.Size = UDim2.fromOffset(10, 7)
-    holder.Rotation = tiltDeg
-    holder.BackgroundTransparency = 1
-    holder.ZIndex = 2
-    holder.Parent = LogoTile
-
-    local redGhost = Instance.new("Frame")
-    redGhost.Position = UDim2.fromOffset(-1, 1)
-    redGhost.Size = UDim2.fromScale(1, 1)
-    redGhost.BackgroundColor3 = Color3.fromRGB(220, 36, 52)
-    redGhost.BorderSizePixel = 0
-    redGhost.Parent = holder
-    addCorner(redGhost, 2)
-
-    local purpleBody = Instance.new("Frame")
-    purpleBody.Size = UDim2.fromScale(1, 1)
-    purpleBody.BackgroundColor3 = Color3.fromRGB(156, 88, 255)
-    purpleBody.BorderSizePixel = 0
-    purpleBody.Parent = holder
-    addCorner(purpleBody, 2)
-
-    local pupil = Instance.new("Frame")
-    pupil.AnchorPoint = Vector2.new(0.5, 0.5)
-    pupil.Position = UDim2.fromScale(pupilOffsetX, 0.5)
-    pupil.Size = UDim2.fromOffset(2, 5)
-    pupil.BackgroundColor3 = Color3.fromRGB(10, 10, 12)
-    pupil.BorderSizePixel = 0
-    pupil.Parent = purpleBody
-
-    return {
-        Holder = holder,
-        RedGhost = redGhost,
-        Pupil = pupil,
-        BaseX = centerX,
-        BaseY = centerY,
-    }
-end
-
-local LeftEye  = createEye(11, 11, 13, 0.56)
-local RightEye = createEye(25, 11, -13, 0.44)
-
--- 4 white mist bars with red chromatic left-edge offset
-local MistBars = {}
-local mistConfigs = {
-    { y = 19, w = 18, baseX = 4,  amp = 4, speed = 1.6, phase = 0.0 },
-    { y = 23, w = 22, baseX = 11, amp = 5, speed = 2.0, phase = 1.5 },
-    { y = 27, w = 20, baseX = 5,  amp = 4, speed = 1.8, phase = 3.1 },
-    { y = 31, w = 14, baseX = 10, amp = 4, speed = 1.5, phase = 4.6 },
-}
-
-for _, cfg in ipairs(mistConfigs) do
-    local barHolder = Instance.new("Frame")
-    barHolder.Position = UDim2.fromOffset(cfg.baseX, cfg.y)
-    barHolder.Size = UDim2.fromOffset(cfg.w, 2)
-    barHolder.BackgroundTransparency = 1
-    barHolder.ZIndex = 2
-    barHolder.Parent = LogoTile
-
-    local redEdge = Instance.new("Frame")
-    redEdge.Position = UDim2.fromOffset(-1, 0)
-    redEdge.Size = UDim2.fromScale(1, 1)
-    redEdge.BackgroundColor3 = Color3.fromRGB(220, 38, 54)
-    redEdge.BorderSizePixel = 0
-    redEdge.Parent = barHolder
-    addCorner(redEdge, 99)
-
-    local whiteBar = Instance.new("Frame")
-    whiteBar.Size = UDim2.fromScale(1, 1)
-    whiteBar.BackgroundColor3 = Color3.fromRGB(238, 238, 240)
-    whiteBar.BorderSizePixel = 0
-    whiteBar.Parent = barHolder
-    addCorner(whiteBar, 99)
-
-    table.insert(MistBars, {
-        Holder = barHolder,
-        RedEdge = redEdge,
-        Cfg = cfg,
-    })
-end
-
--- Subtle horizontal scanlines inside LogoTile
-for sy = 1, 35, 2 do
-    local scan = Instance.new("Frame")
-    scan.Position = UDim2.fromOffset(0, sy)
-    scan.Size = UDim2.new(1, 0, 0, 1)
-    scan.BackgroundColor3 = Color3.fromRGB(8, 8, 10)
-    scan.BackgroundTransparency = 0.65
-    scan.BorderSizePixel = 0
-    scan.ZIndex = 4
-    scan.Parent = LogoTile
-end
+local MenuLogo = createAnimatedLogo(TopSection, UDim2.fromOffset(12, 7), 36)
 
 -- Glitching Script Name (Michroma / SciFi font)
-local TitleContainer = Instance.new("Frame")
-TitleContainer.Position = UDim2.fromOffset(58, 11)
-TitleContainer.Size = UDim2.new(1, -72, 0, 28)
-TitleContainer.BackgroundTransparency = 1
-TitleContainer.Parent = TopSection
-
-local function makeTitleText(parent, color, yOff)
-    local lbl = Instance.new("TextLabel")
-    lbl.Position = UDim2.fromOffset(0, yOff or 0)
-    lbl.Size = UDim2.new(1, 0, 0, 28)
-    lbl.BackgroundTransparency = 1
-    lbl.Text = "HIDDENMIST SCRIPTZ"
-    lbl.TextColor3 = color
-    lbl.TextSize = 17
-    lbl.TextXAlignment = Enum.TextXAlignment.Left
-    lbl.Parent = parent
-    applySciFiFont(lbl, Enum.FontWeight.Heavy)
-    return lbl
-end
-
-local TitleLabel = makeTitleText(TitleContainer, Theme.TextWhite, 0)
-
-local function makeTitleSlice(sliceY, sliceH, color)
-    local clip = Instance.new("Frame")
-    clip.Position = UDim2.fromOffset(0, sliceY)
-    clip.Size = UDim2.new(1, 0, 0, sliceH)
-    clip.BackgroundTransparency = 1
-    clip.ClipsDescendants = true
-    clip.Visible = false
-    clip.Parent = TitleContainer
-
-    local lbl = makeTitleText(clip, color, -sliceY)
-    return clip, lbl
-end
-
-local t1Clip, t1Lbl = makeTitleSlice(5, 5, Color3.fromRGB(122, 122, 122))
-local t2Clip, t2Lbl = makeTitleSlice(16, 5, Color3.fromRGB(255, 255, 255))
+local MenuGlitchTitle = createGlitchTitle(
+    TopSection,
+    UDim2.fromOffset(58, 11),
+    UDim2.new(1, -72, 0, 28),
+    17
+)
 
 -- Meta row inside TopSection (Active title + v1.0 chip + right glitch credit)
 local MetaLeft = Instance.new("Frame")
@@ -767,64 +1357,72 @@ end
 local c1Clip, c1Lbl = makeCreditSlice(4, 4, Color3.fromRGB(122, 122, 122))
 local c2Clip, c2Lbl = makeCreditSlice(12, 4, Color3.fromRGB(255, 255, 255))
 
--- Title & credit text glitch slices
+-- Title, credit & Name ESP glitch loop (shared 0.14s cadence)
 task.spawn(function()
     local sliceShifts = { -3, 2, -2, 3, 0 }
+    local nameShifts = { -2, 2, -1, 2, 0 }
     local step = 0
     while not isShutdown and Gui.Parent do
-        if Main.Visible then
+        local loaderVisible = Loader and Loader.Parent and Loader.Visible
+        local loginVisible = LoginWindow and LoginWindow.Parent and LoginWindow.Visible
+        local espNamesActive = isLoaded and isAuthenticated and Settings.ESP and Settings.Names
+
+        if Main.Visible or loaderVisible or loginVisible or espNamesActive then
             step += 1
             local tx = (step % 9 == 0) and -1 or ((step % 11 == 0) and 2 or 0)
             local transp = (step % 10 == 0) and 0.2 or 0
             local shift1 = sliceShifts[(step % #sliceShifts) + 1]
             local shift2 = -sliceShifts[((step + 2) % #sliceShifts) + 1]
 
-            TitleLabel.Position = UDim2.fromOffset(tx, 0)
-            TitleLabel.TextTransparency = transp
-            t1Clip.Visible = (step % 3 == 0)
-            t1Lbl.Position = UDim2.fromOffset(shift1, -5)
-            t2Clip.Visible = (step % 4 == 2)
-            t2Lbl.Position = UDim2.fromOffset(shift2, -16)
+            if loaderVisible then
+                updateGlitchTitle(LoaderGlitchTitle, tx, transp, shift1, shift2, step)
+            end
 
-            CreditLabel.Position = UDim2.fromOffset(tx, 0)
-            CreditLabel.TextTransparency = transp
-            c1Clip.Visible = (step % 3 == 0)
-            c1Lbl.Position = UDim2.fromOffset(shift1, -4)
-            c2Clip.Visible = (step % 4 == 2)
-            c2Lbl.Position = UDim2.fromOffset(shift2, -12)
+            if loginVisible then
+                updateGlitchTitle(LoginGlitchTitle, tx, transp, shift1, shift2, step)
+            end
+
+            if Main.Visible then
+                updateGlitchTitle(MenuGlitchTitle, tx, transp, shift1, shift2, step)
+
+                CreditLabel.Position = UDim2.fromOffset(tx, 0)
+                CreditLabel.TextTransparency = transp
+                c1Clip.Visible = (step % 3 == 0)
+                c1Lbl.Position = UDim2.fromOffset(shift1, -4)
+                c2Clip.Visible = (step % 4 == 2)
+                c2Lbl.Position = UDim2.fromOffset(shift2, -12)
+            end
+
+            if espNamesActive then
+                for _, obj in pairs(Objects) do
+                    if obj.Billboard and obj.Billboard.Enabled and obj.NameBox.Visible then
+                        local pStep = step + obj.GlitchOffset
+                        local smallGlitch = (pStep % 7 == 0) or (pStep % 11 == 0)
+                        local pTx = smallGlitch and ((pStep % 2 == 0) and 1 or -1) or 0
+                        local pShift = nameShifts[(pStep % #nameShifts) + 1]
+
+                        obj.NameMain.Position = UDim2.fromOffset(pTx, 0)
+                        obj.NameMain.TextTransparency = (pStep % 11 == 0) and 0.15 or 0
+
+                        obj.NameGhost.Visible = smallGlitch
+                        if smallGlitch then
+                            obj.NameGhost.Position = UDim2.fromOffset(-pTx * 2, (pStep % 2 == 0) and 1 or -1)
+                        end
+
+                        obj.NameSliceClip.Visible = (pStep % 7 == 0)
+                        if obj.NameSliceClip.Visible then
+                            obj.NameSliceLbl.Position = UDim2.fromOffset(pShift, -5)
+                        end
+                    end
+                end
+            end
         end
         task.wait(0.14)
     end
 end)
 
 -- Smooth dragging on TopSection
-do
-    local dragging, dragStart, startPos
-    TopSection.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1
-            or input.UserInputType == Enum.UserInputType.Touch then
-            dragging = true
-            dragStart = input.Position
-            startPos = Main.Position
-        end
-    end)
-    trackConn(UserInputService.InputChanged:Connect(function(input)
-        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
-            or input.UserInputType == Enum.UserInputType.Touch) then
-            local delta = input.Position - dragStart
-            Main.Position = UDim2.new(
-                startPos.X.Scale, startPos.X.Offset + delta.X,
-                startPos.Y.Scale, startPos.Y.Offset + delta.Y
-            )
-        end
-    end))
-    trackConn(UserInputService.InputEnded:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1
-            or input.UserInputType == Enum.UserInputType.Touch then
-            dragging = false
-        end
-    end))
-end
+attachDrag(TopSection, Main)
 
 -- ── BODY LAYOUT (3 COLUMNS) ────────────────────────────────────────────────
 local BodyTop = 83
@@ -899,20 +1497,110 @@ BrandFooter.TextXAlignment = Enum.TextXAlignment.Right
 BrandFooter.Parent = Footer
 
 -- Subtle scanlines across the whole menu window (.w::after)
-local ScanOverlay = Instance.new("Frame")
-ScanOverlay.Size = UDim2.fromScale(1, 1)
-ScanOverlay.BackgroundTransparency = 1
-ScanOverlay.ZIndex = 20
-ScanOverlay.Parent = Main
+addScanlineOverlay(Main, 480, 20)
 
-for sy = 0, 480, 3 do
-    local line = Instance.new("Frame")
-    line.Position = UDim2.fromOffset(0, sy)
-    line.Size = UDim2.new(1, 0, 0, 1)
-    line.BackgroundColor3 = Theme.TextWhite
-    line.BackgroundTransparency = 0.965
-    line.BorderSizePixel = 0
-    line.Parent = ScanOverlay
+-- ── MENU OPEN / CLOSE ANIMATION ────────────────────────────────────────────
+local menuOpen = false
+local menuAnimToken = 0
+local activeMenuScaleTween = nil
+local activeMenuStrokeTween = nil
+local activeShutterTween = nil
+local activeContentTween = nil
+
+local function cancelMenuTweens()
+    if activeMenuScaleTween then activeMenuScaleTween:Cancel(); activeMenuScaleTween = nil end
+    if activeMenuStrokeTween then activeMenuStrokeTween:Cancel(); activeMenuStrokeTween = nil end
+    if activeShutterTween then activeShutterTween:Cancel(); activeShutterTween = nil end
+    if activeContentTween then activeContentTween:Cancel(); activeContentTween = nil end
+end
+
+local function setMenuOpen(open)
+    if isShutdown or not Main.Parent then return end
+    menuOpen = open
+    menuAnimToken += 1
+    local myToken = menuAnimToken
+
+    cancelMenuTweens()
+
+    if open then
+        if not Main.Visible then
+            MainScale.Scale = 0.86
+            Main.Visible = true
+        end
+
+        MainStroke.Color = Theme.PurpleGlow
+        ShutterSweep.Position = UDim2.fromOffset(0, -26)
+        ShutterSweep.BackgroundTransparency = 0.55
+        ShutterSweep.Visible = true
+
+        ContentHost.Position = UDim2.fromOffset(134, BodyTop)
+        activeContentTween = TweenService:Create(
+            ContentHost,
+            TweenInfo.new(0.22, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
+            { Position = UDim2.fromOffset(142, BodyTop) }
+        )
+        activeContentTween:Play()
+
+        activeMenuScaleTween = TweenService:Create(
+            MainScale,
+            TweenInfo.new(0.26, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
+            { Scale = 1 }
+        )
+        activeMenuScaleTween:Play()
+
+        activeMenuStrokeTween = TweenService:Create(
+            MainStroke,
+            TweenInfo.new(0.32, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+            { Color = Theme.Border }
+        )
+        activeMenuStrokeTween:Play()
+
+        activeShutterTween = TweenService:Create(
+            ShutterSweep,
+            TweenInfo.new(0.28, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+            { Position = UDim2.fromOffset(0, 480), BackgroundTransparency = 1 }
+        )
+        activeShutterTween:Play()
+        activeShutterTween.Completed:Connect(function()
+            if not isShutdown and myToken == menuAnimToken and menuOpen then
+                ShutterSweep.Visible = false
+            end
+        end)
+    else
+        MainStroke.Color = Theme.PurpleGlow
+        ShutterSweep.Position = UDim2.fromOffset(0, 480)
+        ShutterSweep.BackgroundTransparency = 0.65
+        ShutterSweep.Visible = true
+
+        activeMenuScaleTween = TweenService:Create(
+            MainScale,
+            TweenInfo.new(0.17, Enum.EasingStyle.Quint, Enum.EasingDirection.In),
+            { Scale = 0.86 }
+        )
+        activeMenuScaleTween:Play()
+
+        activeMenuStrokeTween = TweenService:Create(
+            MainStroke,
+            TweenInfo.new(0.17, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
+            { Color = Theme.BorderSub }
+        )
+        activeMenuStrokeTween:Play()
+
+        activeShutterTween = TweenService:Create(
+            ShutterSweep,
+            TweenInfo.new(0.17, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
+            { Position = UDim2.fromOffset(0, -26), BackgroundTransparency = 1 }
+        )
+        activeShutterTween:Play()
+
+        activeMenuScaleTween.Completed:Connect(function()
+            if not isShutdown and myToken == menuAnimToken and not menuOpen then
+                Main.Visible = false
+                ShutterSweep.Visible = false
+                MainStroke.Color = Theme.Border
+            end
+        end)
+    end
 end
 
 -- ── UI BUILDER HELPERS ─────────────────────────────────────────────────────
@@ -1329,6 +2017,10 @@ addSlider(AimbotPage, 56, "Max lock distance", "MaxDistance", 25, 2000, 25, func
     return v .. " studs"
 end)
 addToggle(AimbotPage, 60, "Draw FOV circle", "ShowFOV")
+addToggle(AimbotPage, 65, "FOV fill", "FOVFill")
+addSlider(AimbotPage, 68, "FOV fill opacity", "FOVFillOpacity", 0, 1, 0.05, function(v)
+    return math.floor(v * 100 + 0.5) .. "%"
+end)
 addColorPicker(AimbotPage, 70, "FOV color", "FOVColor")
 
 -- ESP Page
@@ -1353,7 +2045,9 @@ end)
 
 -- Misc Page
 addToggle(MiscPage, 25, "Potato graphics", "PotatoGraphics", function(enabled)
-    setPotatoGraphics(enabled)
+    if isAuthenticated then
+        setPotatoGraphics(enabled)
+    end
 end)
 addInfoRow(MiscPage, 30, "Menu key", "F1")
 addInfoRow(MiscPage, 40, "Aim key", "RMB")
@@ -1483,22 +2177,85 @@ end)
 
 selectTab(1)
 
--- ── FOV CIRCLE ─────────────────────────────────────────────────────────────
+-- ── SPINNING FOV CIRCLE (FILL + 3 PURPLE SPINNING CIRCLES) ──────────────────
 local FOVCircle = Instance.new("Frame")
 FOVCircle.Name = "FOVCircle"
 FOVCircle.AnchorPoint = Vector2.new(0.5, 0.5)
-FOVCircle.BackgroundTransparency = 1
+FOVCircle.BackgroundColor3 = Settings.FOVColor
+FOVCircle.BackgroundTransparency = Settings.FOVFill and (1 - Settings.FOVFillOpacity) or 1
 FOVCircle.BorderSizePixel = 0
 FOVCircle.Visible = false
 FOVCircle.ZIndex = 2
 FOVCircle.Parent = Gui
 Instance.new("UICorner", FOVCircle).CornerRadius = UDim.new(1, 0)
+
 local circleStroke = Instance.new("UIStroke")
 circleStroke.Color = Settings.FOVColor
 circleStroke.Thickness = 1.5
 circleStroke.Parent = FOVCircle
 
--- ── ESP OBJECTS (2D BOX + SKELETON + INFO + TRACER) ────────────────────────
+local fovSweepGradient = Instance.new("UIGradient")
+fovSweepGradient.Transparency = NumberSequence.new({
+    NumberSequenceKeypoint.new(0.00, 0.00),
+    NumberSequenceKeypoint.new(0.20, 0.78),
+    NumberSequenceKeypoint.new(0.45, 0.15),
+    NumberSequenceKeypoint.new(0.50, 0.00),
+    NumberSequenceKeypoint.new(0.70, 0.78),
+    NumberSequenceKeypoint.new(0.95, 0.15),
+    NumberSequenceKeypoint.new(1.00, 0.00),
+})
+fovSweepGradient.Parent = circleStroke
+
+-- 3 glowing purple circles evenly spaced (0, 120, 240 deg) spinning around the FOV ring
+local fovOrbitGradients = {}
+for i = 1, 3 do
+    local ang = math.rad((i - 1) * 120)
+
+    local orb = Instance.new("Frame")
+    orb.AnchorPoint = Vector2.new(0.5, 0.5)
+    orb.Position = UDim2.fromScale(0.5 + 0.5 * math.cos(ang), 0.5 + 0.5 * math.sin(ang))
+    orb.Size = UDim2.fromOffset(13, 13)
+    orb.BackgroundColor3 = Color3.fromRGB(16, 10, 28)
+    orb.BackgroundTransparency = 0.2
+    orb.BorderSizePixel = 0
+    orb.ZIndex = 3
+    orb.Parent = FOVCircle
+    Instance.new("UICorner", orb).CornerRadius = UDim.new(1, 0)
+
+    local orbStroke = addStroke(orb, Theme.PurpleGlow, 1.75)
+    local orbGrad = Instance.new("UIGradient")
+    orbGrad.Transparency = NumberSequence.new({
+        NumberSequenceKeypoint.new(0.00, 0.00),
+        NumberSequenceKeypoint.new(0.35, 0.75),
+        NumberSequenceKeypoint.new(0.50, 0.00),
+        NumberSequenceKeypoint.new(0.85, 0.75),
+        NumberSequenceKeypoint.new(1.00, 0.00),
+    })
+    orbGrad.Parent = orbStroke
+    table.insert(fovOrbitGradients, orbGrad)
+
+    local orbCore = Instance.new("Frame")
+    orbCore.AnchorPoint = Vector2.new(0.5, 0.5)
+    orbCore.Position = UDim2.fromScale(0.5, 0.5)
+    orbCore.Size = UDim2.fromOffset(5, 5)
+    orbCore.BackgroundColor3 = Theme.PurpleGlow
+    orbCore.BorderSizePixel = 0
+    orbCore.ZIndex = 4
+    orbCore.Parent = orb
+    Instance.new("UICorner", orbCore).CornerRadius = UDim.new(1, 0)
+
+    local orbSpark = Instance.new("Frame")
+    orbSpark.AnchorPoint = Vector2.new(0.5, 0.5)
+    orbSpark.Position = UDim2.fromScale(0.5, 0.5)
+    orbSpark.Size = UDim2.fromOffset(2, 2)
+    orbSpark.BackgroundColor3 = Color3.fromRGB(238, 220, 255)
+    orbSpark.BorderSizePixel = 0
+    orbSpark.ZIndex = 5
+    orbSpark.Parent = orbCore
+    Instance.new("UICorner", orbSpark).CornerRadius = UDim.new(1, 0)
+end
+
+-- ── ESP OBJECTS (2D BOX + SIDE HP BAR + SKELETON + STYLED GLITCH NAME + TRACER)
 local function createLineFrame(parent)
     local line = Instance.new("Frame")
     line.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -1518,7 +2275,7 @@ local function drawLine(lineFrame, posA, posB, color, thickness)
 end
 
 local function createPlayer(player)
-    if isShutdown or player == LocalPlayer or Objects[player] then return end
+    if isShutdown or not isAuthenticated or player == LocalPlayer or Objects[player] then return end
 
     local box = Instance.new("Frame")
     box.BackgroundColor3 = Settings.BoxColor
@@ -1536,41 +2293,174 @@ local function createPlayer(player)
     boxOutline.Parent = box
     addStroke(boxOutline, Color3.new(0, 0, 0), 1)
 
+    -- Vertical HP bar beside the character
+    local healthBg = Instance.new("Frame")
+    healthBg.BackgroundColor3 = Color3.fromRGB(10, 10, 10)
+    healthBg.BackgroundTransparency = 0.25
+    healthBg.BorderSizePixel = 0
+    healthBg.Visible = false
+    healthBg.Parent = ESPContainer
+    addStroke(healthBg, Color3.new(0, 0, 0), 1)
+
+    local healthFill = Instance.new("Frame")
+    healthFill.AnchorPoint = Vector2.new(0, 1)
+    healthFill.Position = UDim2.fromScale(0, 1)
+    healthFill.Size = UDim2.fromScale(1, 1)
+    healthFill.BackgroundColor3 = Theme.Success
+    healthFill.BorderSizePixel = 0
+    healthFill.Parent = healthBg
+
     local skeletonLines = {}
     for i = 1, MAX_SKELETON_LINES do
         skeletonLines[i] = createLineFrame(ESPContainer)
     end
 
+    -- Menu-styled Name + Distance ESP Pill inside BillboardGui
     local billboard = Instance.new("BillboardGui")
-    billboard.Size = UDim2.fromOffset(160, 65)
-    billboard.StudsOffset = Vector3.new(0, 3, 0)
+    billboard.Size = UDim2.fromOffset(280, 40)
+    billboard.StudsOffset = Vector3.new(0, 3.1, 0)
     billboard.AlwaysOnTop = true
+    billboard.LightInfluence = 0
+    billboard.ResetOnSpawn = false
     billboard.Enabled = false
     billboard.Parent = Gui
 
-    local label = Instance.new("TextLabel")
-    label.Size = UDim2.new(1, 0, 1, 0)
-    label.BackgroundTransparency = 1
-    label.TextColor3 = Color3.new(1, 1, 1)
-    label.TextStrokeTransparency = 0
-    label.Font = Enum.Font.GothamBold
-    label.TextSize = 12
-    label.Parent = billboard
+    local initialName = player.DisplayName
+
+    -- Hidden sizer outside the pill so NameBox keeps an exact non-jittering width
+    local nameSizer = Instance.new("TextLabel")
+    nameSizer.Size = UDim2.fromOffset(260, 16)
+    nameSizer.BackgroundTransparency = 1
+    nameSizer.Text = initialName
+    nameSizer.TextTransparency = 1
+    nameSizer.TextSize = 11
+    nameSizer.TextXAlignment = Enum.TextXAlignment.Left
+    nameSizer.Parent = billboard
+    applySciFiFont(nameSizer, Enum.FontWeight.Bold)
+
+    local pill = Instance.new("Frame")
+    pill.AnchorPoint = Vector2.new(0.5, 0.5)
+    pill.Position = UDim2.fromScale(0.5, 0.5)
+    pill.Size = UDim2.fromOffset(0, 22)
+    pill.AutomaticSize = Enum.AutomaticSize.X
+    pill.BackgroundColor3 = Theme.BgTopFoot
+    pill.BackgroundTransparency = 0.16
+    pill.BorderSizePixel = 0
+    pill.Parent = billboard
+    addCorner(pill, 4)
+    addStroke(pill, Theme.BorderSub, 1)
+
+    local pillLayout = Instance.new("UIListLayout")
+    pillLayout.FillDirection = Enum.FillDirection.Horizontal
+    pillLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+    pillLayout.Padding = UDim.new(0, 6)
+    pillLayout.SortOrder = Enum.SortOrder.LayoutOrder
+    pillLayout.Parent = pill
+
+    local pillPad = Instance.new("UIPadding")
+    pillPad.PaddingLeft = UDim.new(0, 6)
+    pillPad.PaddingRight = UDim.new(0, 6)
+    pillPad.Parent = pill
+
+    local accentBar = Instance.new("Frame")
+    accentBar.Size = UDim2.fromOffset(2, 12)
+    accentBar.BackgroundColor3 = Theme.PurpleGlow
+    accentBar.BorderSizePixel = 0
+    accentBar.LayoutOrder = 1
+    accentBar.Parent = pill
+    addCorner(accentBar, 99)
+
+    local nameBox = Instance.new("Frame")
+    nameBox.Size = UDim2.fromOffset(math.max(24, math.ceil(nameSizer.TextBounds.X) + 4), 16)
+    nameBox.BackgroundTransparency = 1
+    nameBox.LayoutOrder = 2
+    nameBox.Parent = pill
+
+    local function makeNameText(textParent, color, yOff, strokeAlpha, zIdx)
+        local lbl = Instance.new("TextLabel")
+        lbl.Position = UDim2.fromOffset(0, yOff or 0)
+        lbl.Size = UDim2.new(1, 0, 0, 16)
+        lbl.BackgroundTransparency = 1
+        lbl.Text = initialName
+        lbl.TextColor3 = color
+        lbl.TextStrokeColor3 = Color3.new(0, 0, 0)
+        lbl.TextStrokeTransparency = strokeAlpha
+        lbl.TextSize = 11
+        lbl.TextXAlignment = Enum.TextXAlignment.Left
+        lbl.ZIndex = zIdx
+        lbl.Parent = textParent
+        applySciFiFont(lbl, Enum.FontWeight.Bold)
+        return lbl
+    end
+
+    local nameGhost = makeNameText(nameBox, Theme.PurpleGlow, 0, 1, 1)
+    nameGhost.TextTransparency = 0.35
+    nameGhost.Visible = false
+
+    local nameMain = makeNameText(nameBox, Theme.TextWhite, 0, 0.4, 2)
+
+    local nameSliceClip = Instance.new("Frame")
+    nameSliceClip.Position = UDim2.fromOffset(0, 5)
+    nameSliceClip.Size = UDim2.new(1, 0, 0, 4)
+    nameSliceClip.BackgroundTransparency = 1
+    nameSliceClip.ClipsDescendants = true
+    nameSliceClip.Visible = false
+    nameSliceClip.ZIndex = 3
+    nameSliceClip.Parent = nameBox
+    local nameSliceLbl = makeNameText(nameSliceClip, Color3.fromRGB(220, 36, 52), -5, 1, 3)
+
+    local sep = Instance.new("Frame")
+    sep.Size = UDim2.fromOffset(1, 10)
+    sep.BackgroundColor3 = Theme.Border
+    sep.BorderSizePixel = 0
+    sep.LayoutOrder = 3
+    sep.Parent = pill
+
+    local distLabel = Instance.new("TextLabel")
+    distLabel.Size = UDim2.fromOffset(0, 15)
+    distLabel.AutomaticSize = Enum.AutomaticSize.X
+    distLabel.BackgroundColor3 = Theme.BgElevated
+    distLabel.BorderSizePixel = 0
+    distLabel.Text = ""
+    distLabel.TextColor3 = Theme.TextMuted
+    distLabel.Font = Enum.Font.RobotoMono
+    distLabel.TextSize = 10
+    distLabel.LayoutOrder = 4
+    distLabel.Parent = pill
+    addCorner(distLabel, 3)
+    addStroke(distLabel, Theme.BorderSub, 1)
+
+    local distPad = Instance.new("UIPadding")
+    distPad.PaddingLeft = UDim.new(0, 4)
+    distPad.PaddingRight = UDim.new(0, 4)
+    distPad.Parent = distLabel
 
     local tracer = createLineFrame(ESPContainer)
 
     Objects[player] = {
         Box = box,
         BoxStroke = boxStroke,
+        HealthBg = healthBg,
+        HealthFill = healthFill,
         SkeletonLines = skeletonLines,
         Billboard = billboard,
-        Label = label,
+        NameSizer = nameSizer,
+        NameBox = nameBox,
+        NameMain = nameMain,
+        NameGhost = nameGhost,
+        NameSliceClip = nameSliceClip,
+        NameSliceLbl = nameSliceLbl,
+        Sep = sep,
+        DistLabel = distLabel,
+        LastName = initialName,
+        GlitchOffset = math.random(0, 12),
         Tracer = tracer
     }
 end
 
 local function hidePlayerESP(obj)
     obj.Box.Visible = false
+    obj.HealthBg.Visible = false
     obj.Billboard.Enabled = false
     obj.Tracer.Visible = false
     for _, line in ipairs(obj.SkeletonLines) do
@@ -1582,6 +2472,7 @@ local function removePlayer(player)
     local obj = Objects[player]
     if not obj then return end
     obj.Box:Destroy()
+    obj.HealthBg:Destroy()
     obj.Billboard:Destroy()
     obj.Tracer:Destroy()
     for _, line in ipairs(obj.SkeletonLines) do
@@ -1590,16 +2481,13 @@ local function removePlayer(player)
     Objects[player] = nil
 end
 
-for _, player in ipairs(Players:GetPlayers()) do createPlayer(player) end
-trackConn(Players.PlayerAdded:Connect(createPlayer))
-trackConn(Players.PlayerRemoving:Connect(removePlayer))
-
 -- ── SHUTDOWN ───────────────────────────────────────────────────────────────
 local function shutdownCheat()
     if isShutdown then return end
     isShutdown = true
     Aiming = false
     activeSlider = nil
+    cancelMenuTweens()
 
     if pendingSave then
         saveToken += 1
@@ -1607,7 +2495,7 @@ local function shutdownCheat()
         saveSettings()
     end
 
-    if Settings.PotatoGraphics then
+    if featuresActivated and Settings.PotatoGraphics then
         setPotatoGraphics(false)
     end
 
@@ -1721,11 +2609,13 @@ end
 trackConn(UserInputService.InputBegan:Connect(function(input, processed)
     if isShutdown then return end
     if input.UserInputType == Enum.UserInputType.MouseButton2 then
-        Aiming = true
+        if isLoaded and isAuthenticated then
+            Aiming = true
+        end
     end
     if processed then return end
-    if input.KeyCode == Enum.KeyCode.F1 then
-        Main.Visible = not Main.Visible
+    if input.KeyCode == Enum.KeyCode.F1 and isLoaded and isAuthenticated then
+        setMenuOpen(not menuOpen)
     elseif input.KeyCode == Enum.KeyCode.End then
         shutdownCheat()
     end
@@ -1737,50 +2627,249 @@ trackConn(UserInputService.InputEnded:Connect(function(input)
     end
 end))
 
+-- ── POST-LOGIN FEATURE ACTIVATION ──────────────────────────────────────────
+local function activateFeatures()
+    if isShutdown or featuresActivated then return end
+    featuresActivated = true
+
+    pcall(function()
+        LocalPlayer.CameraMode = Enum.CameraMode.Classic
+    end)
+
+    if Settings.PotatoGraphics then
+        setPotatoGraphics(true)
+    end
+
+    for _, player in ipairs(Players:GetPlayers()) do
+        createPlayer(player)
+    end
+    trackConn(Players.PlayerAdded:Connect(createPlayer))
+    trackConn(Players.PlayerRemoving:Connect(removePlayer))
+end
+
+-- ── LOGIN HANDLERS ─────────────────────────────────────────────────────────
+local REQUIRED_PASSWORD = "VypersCheatz"
+local maskedTargetUser = maskUsername(LocalPlayer.Name)
+local isAutoTypingUser = false
+local isAuthBusy = false
+
+local function showLoginWindow()
+    if isShutdown or not Gui.Parent or not LoginWindow.Parent then return end
+
+    LoginWindow.Visible = true
+    TweenService:Create(
+        LoginScale,
+        TweenInfo.new(0.22, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
+        { Scale = 1 }
+    ):Play()
+
+    -- Auto-type the masked Roblox username (first 3 letters after first char as *)
+    task.spawn(function()
+        isAutoTypingUser = true
+        UsernameBox.Text = ""
+        for i = 1, #maskedTargetUser do
+            if isShutdown or not LoginWindow.Parent or not isAutoTypingUser then return end
+            UsernameBox.Text = string.sub(maskedTargetUser, 1, i)
+            task.wait(0.025)
+        end
+        isAutoTypingUser = false
+        if not isShutdown and PasswordBox.Parent then
+            PasswordBox:CaptureFocus()
+        end
+    end)
+end
+
+local function shakeLoginWindow()
+    local basePos = LoginWindow.Position
+    local offsets = { -7, 7, -5, 5, -2, 0 }
+    for _, dx in ipairs(offsets) do
+        if isShutdown or not LoginWindow.Parent then return end
+        LoginWindow.Position = UDim2.new(
+            basePos.X.Scale, basePos.X.Offset + dx,
+            basePos.Y.Scale, basePos.Y.Offset
+        )
+        task.wait(0.025)
+    end
+end
+
+local function attemptLogin()
+    if isShutdown or isAuthBusy or isAuthenticated then return end
+    if isAutoTypingUser then
+        isAutoTypingUser = false
+        UsernameBox.Text = maskedTargetUser
+    end
+
+    local userOk = (UsernameBox.Text == maskedTargetUser)
+    local passOk = (PasswordBox.Text == REQUIRED_PASSWORD)
+
+    if userOk and passOk then
+        isAuthBusy = true
+        LoginBtn.Active = false
+        UserStroke.Color = Theme.Success
+        PassStroke.Color = Theme.Success
+        LoginStatusText.Text = "status: authenticated"
+        LoginStatusText.TextColor3 = Theme.Success
+        LoginBtn.Text = "UNLOCKED"
+
+        task.wait(0.22)
+        if isShutdown or not Gui.Parent then return end
+
+        local closeTween = TweenService:Create(
+            LoginScale,
+            TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
+            { Scale = 0.92 }
+        )
+        closeTween:Play()
+        closeTween.Completed:Wait()
+        if isShutdown or not Gui.Parent then return end
+
+        if LoginWindow and LoginWindow.Parent then
+            LoginWindow:Destroy()
+        end
+
+        isAuthenticated = true
+        isLoaded = true
+        activateFeatures()
+        setMenuOpen(true)
+    else
+        isAuthBusy = true
+        if not userOk then
+            UserStroke.Color = Theme.Error
+        end
+        if not passOk then
+            PassStroke.Color = Theme.Error
+        end
+        LoginStatusText.Text = not userOk and "status: invalid username" or "status: invalid password"
+        LoginStatusText.TextColor3 = Theme.Error
+
+        shakeLoginWindow()
+        task.delay(0.8, function()
+            if not isShutdown and LoginWindow and LoginWindow.Parent and not isAuthenticated then
+                UserStroke.Color = Theme.BorderSub
+                PassStroke.Color = PasswordBox:IsFocused() and Theme.Accent or Theme.BorderSub
+                LoginStatusText.Text = "status: awaiting auth"
+                LoginStatusText.TextColor3 = Theme.TextDim
+            end
+        end)
+        isAuthBusy = false
+    end
+end
+
+LoginBtn.MouseButton1Click:Connect(attemptLogin)
+PasswordBox.FocusLost:Connect(function(enterPressed)
+    if enterPressed then
+        attemptLogin()
+    end
+end)
+
+-- ── LOADING SEQUENCE ───────────────────────────────────────────────────────
+task.spawn(function()
+    TweenService:Create(
+        LoaderScale,
+        TweenInfo.new(0.22, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
+        { Scale = 1 }
+    ):Play()
+
+    local stages = {
+        { target = 0.25, duration = 0.30, text = "// loading saved config..." },
+        { target = 0.58, duration = 0.35, text = "// preparing menu modules..." },
+        { target = 0.88, duration = 0.40, text = "// initializing auth gate..." },
+        { target = 1.00, duration = 0.30, text = "// ready" },
+    }
+
+    local progress = 0
+    for _, stage in ipairs(stages) do
+        if isShutdown or not Gui.Parent or not Loader.Parent then return end
+        LoaderStepLabel.Text = stage.text
+
+        local startVal = progress
+        local elapsed = 0
+        while elapsed < stage.duration do
+            if isShutdown or not Gui.Parent or not Loader.Parent then return end
+            local dt = RunService.RenderStepped:Wait()
+            elapsed += dt
+            local t = math.clamp(elapsed / stage.duration, 0, 1)
+            local eased = 1 - math.pow(1 - t, 3)
+            progress = startVal + (stage.target - startVal) * eased
+            LoaderFill.Size = UDim2.fromScale(progress, 1)
+            LoaderPercentLabel.Text = math.floor(progress * 100 + 0.5) .. "%"
+        end
+
+        progress = stage.target
+        LoaderFill.Size = UDim2.fromScale(progress, 1)
+        LoaderPercentLabel.Text = math.floor(progress * 100 + 0.5) .. "%"
+    end
+
+    LoaderStatusText.Text = "status: ready"
+    task.wait(0.22)
+    if isShutdown or not Gui.Parent or not Loader.Parent then return end
+
+    local closeTween = TweenService:Create(
+        LoaderScale,
+        TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
+        { Scale = 0.92 }
+    )
+    closeTween:Play()
+    closeTween.Completed:Wait()
+    if isShutdown or not Gui.Parent then return end
+
+    if Loader and Loader.Parent then
+        Loader:Destroy()
+    end
+
+    showLoginWindow()
+end)
+
 -- ── MAIN LOOP ──────────────────────────────────────────────────────────────
+local fovOuterAngle = 0
+local fovSweepAngle = 0
+local fovNodeAngle = 0
+local lastFrameTime = os.clock()
+
 trackConn(RunService.RenderStepped:Connect(function()
     if isShutdown then return end
 
-    -- Animate top-left logo (sweeping scan bar, blinking/glitching eyes, gliding mist bars)
-    if Main.Visible then
-        local now = os.clock()
-        local cycle = now % 6.0
-        local isGlitch = (cycle < 0.22)
-        local isBlink = (cycle >= 1.40 and cycle < 1.56) or (cycle >= 4.10 and cycle < 4.26)
+    local now = os.clock()
+    local dt = math.clamp(now - lastFrameTime, 0, 0.1)
+    lastFrameTime = now
 
-        LogoScanSweep.Position = UDim2.fromOffset(0, ((now * 16) % 40) - 3)
-
-        local eyeH = isBlink and 2 or 7
-        local pupilH = isBlink and 1 or 5
-        local glitchX = isGlitch and ((math.floor(now * 60) % 2 == 0) and 2 or -2) or 0
-        local redShift = isGlitch and -2 or -1
-
-        for idx, eye in ipairs({ LeftEye, RightEye }) do
-            local dir = (idx == 1) and 1 or -1
-            eye.Holder.Position = UDim2.fromOffset(eye.BaseX + glitchX * dir, eye.BaseY)
-            eye.Holder.Size = UDim2.fromOffset(10, eyeH)
-            eye.RedGhost.Position = UDim2.fromOffset(redShift, 1)
-            eye.Pupil.Size = UDim2.fromOffset(2, pupilH)
-        end
-
-        for i, bar in ipairs(MistBars) do
-            local cfg = bar.Cfg
-            local sway = math.sin(now * cfg.speed + cfg.phase) * cfg.amp
-            local jx = isGlitch and (((i % 2 == 0) and 2 or -2)) or 0
-            bar.Holder.Position = UDim2.fromOffset(cfg.baseX + sway + jx, cfg.y)
-            bar.RedEdge.Position = UDim2.fromOffset(redShift, 0)
-        end
+    if Loader and Loader.Parent and Loader.Visible then
+        updateAnimatedLogo(LoaderLogo, now)
     end
+    if LoginWindow and LoginWindow.Parent and LoginWindow.Visible then
+        updateAnimatedLogo(LoginLogo, now)
+    end
+    if Main.Visible then
+        updateAnimatedLogo(MenuLogo, now)
+    end
+
+    if not isLoaded or not isAuthenticated then return end
 
     local camera = workspace.CurrentCamera
     if not camera then return end
 
     local mousePosition = UserInputService:GetMouseLocation()
 
-    circleStroke.Color = Settings.FOVColor
-    FOVCircle.Position = UDim2.fromOffset(mousePosition.X, mousePosition.Y)
-    FOVCircle.Size = UDim2.fromOffset(Settings.FOV * 2, Settings.FOV * 2)
+    -- Spinning FOV Circle (fill + 3 spinning purple ringed circles)
     FOVCircle.Visible = Settings.ShowFOV
+    if Settings.ShowFOV then
+        local spinMult = (Settings.Aimbot and Aiming) and 1.85 or 1.0
+        fovOuterAngle = (fovOuterAngle + 115 * spinMult * dt) % 360
+        fovSweepAngle = (fovSweepAngle - 190 * spinMult * dt) % 360
+        fovNodeAngle = (fovNodeAngle - 270 * spinMult * dt) % 360
+
+        circleStroke.Color = Settings.FOVColor
+        fovSweepGradient.Rotation = fovSweepAngle
+        FOVCircle.BackgroundColor3 = Settings.FOVColor
+        FOVCircle.BackgroundTransparency = Settings.FOVFill and (1 - Settings.FOVFillOpacity) or 1
+        FOVCircle.Rotation = fovOuterAngle
+        FOVCircle.Position = UDim2.fromOffset(mousePosition.X, mousePosition.Y)
+        FOVCircle.Size = UDim2.fromOffset(Settings.FOV * 2, Settings.FOV * 2)
+
+        for _, grad in ipairs(fovOrbitGradients) do
+            grad.Rotation = fovNodeAngle
+        end
+    end
 
     if Settings.Aimbot and Aiming then
         StatusLabel.Text = "status: aiming (" .. string.lower(Settings.AimMethod) .. ")"
@@ -1811,41 +2900,77 @@ trackConn(RunService.RenderStepped:Connect(function()
             hidePlayerESP(obj)
         else
             obj.Billboard.Adornee = root
-            obj.Billboard.Enabled = (Settings.Names or Settings.Health or Settings.Distance)
+            obj.Billboard.Enabled = (Settings.Names or Settings.Distance)
 
             if obj.Billboard.Enabled then
-                local lines = {}
+                obj.NameBox.Visible = Settings.Names
+                obj.DistLabel.Visible = Settings.Distance
+                obj.Sep.Visible = (Settings.Names and Settings.Distance)
+
                 if Settings.Names then
-                    table.insert(lines, player.DisplayName)
+                    local displayName = player.DisplayName
+                    if obj.LastName ~= displayName then
+                        obj.LastName = displayName
+                        obj.NameSizer.Text = displayName
+                        obj.NameMain.Text = displayName
+                        obj.NameGhost.Text = displayName
+                        obj.NameSliceLbl.Text = displayName
+                    end
+
+                    local measuredW = math.ceil(obj.NameSizer.TextBounds.X)
+                    if measuredW > 0 and obj.NameBox.Size.X.Offset ~= measuredW + 4 then
+                        obj.NameBox.Size = UDim2.fromOffset(measuredW + 4, 16)
+                    end
                 end
-                if Settings.Health then
-                    table.insert(lines, "HP: " .. math.floor(humanoid.Health))
-                end
+
                 if Settings.Distance then
-                    table.insert(lines, math.floor(playerDistance) .. " studs")
+                    obj.DistLabel.Text = math.floor(playerDistance) .. " studs"
                 end
-                obj.Label.Text = table.concat(lines, "\n")
             end
 
             local rootScreen, rootOnScreen = camera:WorldToViewportPoint(root.Position)
 
-            -- Tight 2D Bounding Box
-            if Settings.Boxes and rootScreen.Z > 0 then
-                local minX, minY, maxX, maxY = getCharacterScreenBounds(camera, character)
+            -- Tight 2D Bounding Box + Side Health Bar
+            local minX, minY, maxX, maxY = nil, nil, nil, nil
+            local boundsOnScreen = false
+            if (Settings.Boxes or Settings.Health) and rootScreen.Z > 0 then
+                minX, minY, maxX, maxY = getCharacterScreenBounds(camera, character)
                 if minX
                     and maxX > 0 and minX < screenSize.X
                     and maxY > 0 and minY < screenSize.Y then
-                    obj.Box.Position = UDim2.fromOffset(minX, minY)
-                    obj.Box.Size = UDim2.fromOffset(math.max(2, maxX - minX), math.max(2, maxY - minY))
-                    obj.Box.BackgroundColor3 = Settings.BoxColor
-                    obj.Box.BackgroundTransparency = 1 - Settings.BoxFillOpacity
-                    obj.BoxStroke.Color = Settings.BoxColor
-                    obj.Box.Visible = true
-                else
-                    obj.Box.Visible = false
+                    boundsOnScreen = true
                 end
+            end
+
+            if Settings.Boxes and boundsOnScreen then
+                obj.Box.Position = UDim2.fromOffset(minX, minY)
+                obj.Box.Size = UDim2.fromOffset(math.max(2, maxX - minX), math.max(2, maxY - minY))
+                obj.Box.BackgroundColor3 = Settings.BoxColor
+                obj.Box.BackgroundTransparency = 1 - Settings.BoxFillOpacity
+                obj.BoxStroke.Color = Settings.BoxColor
+                obj.Box.Visible = true
             else
                 obj.Box.Visible = false
+            end
+
+            if Settings.Health and boundsOnScreen then
+                local barHeight = math.max(2, maxY - minY)
+                local barWidth = 3
+                local hpRatio = math.clamp(humanoid.Health / math.max(humanoid.MaxHealth, 1), 0, 1)
+                local hpColor
+                if hpRatio >= 0.5 then
+                    hpColor = Color3.fromRGB(255, 210, 75):Lerp(Theme.Success, (hpRatio - 0.5) * 2)
+                else
+                    hpColor = Theme.Error:Lerp(Color3.fromRGB(255, 210, 75), hpRatio * 2)
+                end
+
+                obj.HealthBg.Position = UDim2.fromOffset(minX - 7, minY)
+                obj.HealthBg.Size = UDim2.fromOffset(barWidth, barHeight)
+                obj.HealthFill.Size = UDim2.fromScale(1, hpRatio)
+                obj.HealthFill.BackgroundColor3 = hpColor
+                obj.HealthBg.Visible = true
+            else
+                obj.HealthBg.Visible = false
             end
 
             -- 2D Skeleton
