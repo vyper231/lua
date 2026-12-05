@@ -1,7 +1,3 @@
--- PLAYER ESP (BOXES + SKELETONS) + AIMBOT + POTATO GRAPHICS
--- LocalScript | StarterPlayerScripts (or executor autoexec)
--- F1 = menu | END = shutdown | Hold RIGHT CLICK = aim at nearest visible target in FOV
-
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
