@@ -1,7 +1,6 @@
--- PLAYER ESP (BOXES + SKELETONS) + AIMBOT + NO RECOIL + POTATO GRAPHICS
+-- PLAYER ESP (BOXES + SKELETONS) + AIMBOT + POTATO GRAPHICS
 -- LocalScript | StarterPlayerScripts (or executor autoexec)
 -- F1 = menu | END = shutdown | Hold RIGHT CLICK = aim at nearest visible target in FOV
--- NoRecoil binds at high render priority so it runs AFTER the game's recoil script
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -41,8 +40,6 @@ local Settings = {
     ShowFOV = true,
     FOVColor = Color3.fromRGB(232, 232, 232),
 
-    NoRecoil = false,
-    RecoilStrength = 1.0, -- 0..1.2, % of recoil to cancel (1.0 = full)
     PotatoGraphics = false,
 
     FOV = 120,
@@ -1355,10 +1352,6 @@ addSlider(VisualsPage, 40, "Box fill", "BoxFillOpacity", 0, 1, 0.05, function(v)
 end)
 
 -- Misc Page
-addToggle(MiscPage, 10, "No recoil", "NoRecoil")
-addSlider(MiscPage, 20, "Recoil cancel", "RecoilStrength", 0, 1.2, 0.05, function(v)
-    return math.floor(v * 100 + 0.5) .. "%"
-end)
 addToggle(MiscPage, 25, "Potato graphics", "PotatoGraphics", function(enabled)
     setPotatoGraphics(enabled)
 end)
@@ -1618,10 +1611,6 @@ local function shutdownCheat()
         setPotatoGraphics(false)
     end
 
-    pcall(function()
-        RunService:UnbindFromRenderStep("NoRecoil")
-    end)
-
     for _, conn in ipairs(connections) do
         pcall(function()
             conn:Disconnect()
@@ -1748,31 +1737,6 @@ trackConn(UserInputService.InputEnded:Connect(function(input)
     end
 end))
 
--- ── NO-RECOIL ──────────────────────────────────────────────────────────────
-local lastRecoilPitch = nil
-RunService:BindToRenderStep("NoRecoil", Enum.RenderPriority.Camera.Value + 1, function()
-    if isShutdown or not Settings.NoRecoil then
-        lastRecoilPitch = nil
-        return
-    end
-
-    local cam = workspace.CurrentCamera
-    if not cam then return end
-
-    local rx, ry, rz = cam.CFrame:ToEulerAnglesYXZ()
-
-    if lastRecoilPitch then
-        local delta = rx - lastRecoilPitch
-        if delta > 0.012 then
-            local counter = CFrame.Angles(-delta * Settings.RecoilStrength, 0, 0)
-            cam.CFrame = cam.CFrame * counter
-        end
-    end
-
-    rx, ry, rz = cam.CFrame:ToEulerAnglesYXZ()
-    lastRecoilPitch = rx
-end)
-
 -- ── MAIN LOOP ──────────────────────────────────────────────────────────────
 trackConn(RunService.RenderStepped:Connect(function()
     if isShutdown then return end
@@ -1820,7 +1784,7 @@ trackConn(RunService.RenderStepped:Connect(function()
 
     if Settings.Aimbot and Aiming then
         StatusLabel.Text = "status: aiming (" .. string.lower(Settings.AimMethod) .. ")"
-    elseif Settings.ESP or Settings.Aimbot or Settings.NoRecoil or Settings.PotatoGraphics then
+    elseif Settings.ESP or Settings.Aimbot or Settings.PotatoGraphics then
         StatusLabel.Text = "status: active"
     else
         StatusLabel.Text = "status: idle"
