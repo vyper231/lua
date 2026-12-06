@@ -1,3 +1,7 @@
+-- PLAYER ESP (BOXES + SKELETONS) + AIMBOT + TRIGGERBOT + POTATO GRAPHICS
+-- LocalScript | StarterPlayerScripts (or executor autoexec)
+-- F1 = menu | END = shutdown | Hold RIGHT CLICK = aim at nearest visible target in FOV
+
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
@@ -33,6 +37,14 @@ local Settings = {
     FOVFill = true,
     FOVFillOpacity = 0.08,
     FOVColor = Color3.fromRGB(232, 232, 232),
+
+    TriggerBot = false,
+    TriggerTeamCheck = true,
+    TriggerMode = "Always",     -- "Always", "Hold (Alt)", or "Hold (RMB)"
+    TriggerTarget = "Any",      -- "Any", "Head", or "Torso"
+    TriggerDelay = 0.04,        -- seconds before firing once target is under crosshair
+    TriggerCooldown = 0.12,     -- seconds between shots
+    TriggerMaxDistance = 500,   -- studs
 
     PotatoGraphics = false,
 
@@ -391,10 +403,25 @@ end
 
 local Objects = {}
 local Aiming = false
+local TriggerKeyHeld = false
+local triggerHoverStart = nil
+local lastTriggerShot = 0
+local triggerClickActive = false
 
 local moveMouseRel = (type(mousemoverel) == "function" and mousemoverel)
     or (type(Input) == "table" and type(Input.MouseMove) == "function" and Input.MouseMove)
     or nil
+
+local pressMouse1 = (type(mouse1press) == "function" and mouse1press) or nil
+local releaseMouse1 = (type(mouse1release) == "function" and mouse1release) or nil
+local clickMouse1 = (type(mouse1click) == "function" and mouse1click)
+    or (type(Input) == "table" and type(Input.LeftClick) == "function" and Input.LeftClick)
+    or nil
+
+local VirtualInputManager = nil
+pcall(function()
+    VirtualInputManager = game:GetService("VirtualInputManager")
+end)
 
 local R15Bones = {
     { "Head", "UpperTorso" },
@@ -1993,6 +2020,7 @@ end
 
 -- ── BUILD TABS & PAGES (ALL FEATURES PRESERVED) ────────────────────────────
 local AimbotPage  = createPage("// aimbot")
+local TriggerPage = createPage("// triggerbot")
 local ESPPage     = createPage("// players")
 local VisualsPage = createPage("// visuals")
 local MiscPage    = createPage("// menu")
@@ -2018,6 +2046,21 @@ addSlider(AimbotPage, 68, "FOV fill opacity", "FOVFillOpacity", 0, 1, 0.05, func
     return math.floor(v * 100 + 0.5) .. "%"
 end)
 addColorPicker(AimbotPage, 70, "FOV color", "FOVColor")
+
+-- Triggerbot Page
+addToggle(TriggerPage, 10, "Enabled", "TriggerBot")
+addToggle(TriggerPage, 15, "Team check", "TriggerTeamCheck")
+addDropdown(TriggerPage, 20, "// activation mode", "TriggerMode", { "Always", "Hold (Alt)", "Hold (RMB)" })
+addDropdown(TriggerPage, 30, "// target hitbox", "TriggerTarget", { "Any", "Head", "Torso" })
+addSlider(TriggerPage, 40, "Reaction delay", "TriggerDelay", 0, 0.5, 0.01, function(v)
+    return math.floor(v * 1000 + 0.5) .. " ms"
+end)
+addSlider(TriggerPage, 50, "Fire cooldown", "TriggerCooldown", 0.02, 1, 0.02, function(v)
+    return math.floor(v * 1000 + 0.5) .. " ms"
+end)
+addSlider(TriggerPage, 60, "Max distance", "TriggerMaxDistance", 25, 2000, 25, function(v)
+    return v .. " studs"
+end)
 
 -- ESP Page
 addToggle(ESPPage, 10, "Enabled", "ESP")
@@ -2047,12 +2090,14 @@ addToggle(MiscPage, 25, "Potato graphics", "PotatoGraphics", function(enabled)
 end)
 addInfoRow(MiscPage, 30, "Menu key", "F1")
 addInfoRow(MiscPage, 40, "Aim key", "RMB")
+addInfoRow(MiscPage, 42, "Trigger key", "ALT / AUTO")
 addInfoRow(MiscPage, 45, "Shutdown key", "END")
 addInfoRow(MiscPage, 50, "Auto save", hasFileIO and "File" or "Session")
 
 -- ── NAVIGATION (ICON RAIL + FLAT SIDEBAR) ──────────────────────────────────
 local Tabs = {
     { Name = "Aimbot",  Section = "// combat",  Page = AimbotPage,  Glyph = "+" },
+    { Name = "Trigger", Section = "// combat",  Page = TriggerPage, Glyph = ">>" },
     { Name = "ESP",     Section = "// combat",  Page = ESPPage,     Glyph = "[]" },
     { Name = "Visuals", Section = "// render",  Page = VisualsPage, Glyph = "<>" },
     { Name = "Misc",    Section = "// utility", Page = MiscPage,    Glyph = "::" },
@@ -2168,7 +2213,7 @@ RailBottomBtn.TextSize = 15
 RailBottomBtn.Parent = IconRail
 
 RailBottomBtn.MouseButton1Click:Connect(function()
-    selectTab(4)
+    selectTab(#Tabs)
 end)
 
 selectTab(1)
@@ -2482,6 +2527,12 @@ local function shutdownCheat()
     if isShutdown then return end
     isShutdown = true
     Aiming = false
+    TriggerKeyHeld = false
+    triggerHoverStart = nil
+    if triggerClickActive and releaseMouse1 then
+        triggerClickActive = false
+        pcall(releaseMouse1)
+    end
     activeSlider = nil
     cancelMenuTweens()
 
@@ -2511,19 +2562,95 @@ local function shutdownCheat()
     end
 end
 
--- ── TARGET FILTER ──────────────────────────────────────────────────────────
-local function isEnemy(player)
-    if player == LocalPlayer then return false end
-    if Settings.TeamCheck
-        and LocalPlayer.Team ~= nil
-        and player.Team == LocalPlayer.Team then
+-- ── TARGET FILTER & TRIGGERBOT HELPERS ─────────────────────────────────────
+local TEAM_ATTR_KEYS = { "Team", "TeamId", "TeamID", "TeamName", "Faction", "Squad", "Side" }
+
+local function isValidTeamValue(val)
+    local t = typeof(val)
+    if t == "string" then
+        return val ~= ""
+    end
+    return t == "number" or t == "Instance" or t == "BrickColor" or t == "Color3"
+end
+
+local function getCustomTeamValue(player)
+    if not player then return nil end
+
+    for _, key in ipairs(TEAM_ATTR_KEYS) do
+        local attr = player:GetAttribute(key)
+        if isValidTeamValue(attr) then
+            return attr
+        end
+    end
+
+    local char = player.Character
+    if char then
+        for _, key in ipairs(TEAM_ATTR_KEYS) do
+            local attr = char:GetAttribute(key)
+            if isValidTeamValue(attr) then
+                return attr
+            end
+        end
+    end
+
+    for _, key in ipairs(TEAM_ATTR_KEYS) do
+        local valObj = player:FindFirstChild(key)
+        if valObj and valObj:IsA("ValueBase") and isValidTeamValue(valObj.Value) then
+            return valObj.Value
+        end
+        if char then
+            local charValObj = char:FindFirstChild(key)
+            if charValObj and charValObj:IsA("ValueBase") and isValidTeamValue(charValObj.Value) then
+                return charValObj.Value
+            end
+        end
+    end
+
+    return nil
+end
+
+local function isTeammate(player)
+    if not player or player == LocalPlayer then return false end
+
+    -- 1. Standard Roblox Team object comparison (reference, name, or TeamColor)
+    if LocalPlayer.Team ~= nil and player.Team ~= nil then
+        if player.Team == LocalPlayer.Team then
+            return true
+        end
+        if player.Team.Name == LocalPlayer.Team.Name
+            or player.Team.TeamColor == LocalPlayer.Team.TeamColor then
+            return true
+        end
+    end
+
+    -- 2. Non-neutral TeamColor comparison (for games that skip Team objects)
+    if not LocalPlayer.Neutral and not player.Neutral then
+        if player.TeamColor == LocalPlayer.TeamColor then
+            return true
+        end
+    end
+
+    -- 3. Custom team attributes / ValueBase objects on Player or Character
+    local myCustomTeam = getCustomTeamValue(LocalPlayer)
+    local theirCustomTeam = getCustomTeamValue(player)
+    if myCustomTeam ~= nil and theirCustomTeam ~= nil and myCustomTeam == theirCustomTeam then
+        return true
+    end
+
+    return false
+end
+
+local function isEnemy(player, checkTeam)
+    if not player or player == LocalPlayer then return false end
+    local shouldCheckTeam = (checkTeam ~= nil) and checkTeam or Settings.TeamCheck
+    if shouldCheckTeam and isTeammate(player) then
         return false
     end
     return true
 end
 
 local function isValidTarget(player)
-    if not isEnemy(player) then return false end
+    if not isEnemy(player, Settings.TeamCheck) then return false end
     local character = player.Character
     if not character then return false end
     local humanoid = character:FindFirstChildOfClass("Humanoid")
@@ -2568,6 +2695,118 @@ local function isVisible(camera, targetPart, targetCharacter)
     return false
 end
 
+local function getPlayerFromHit(hit)
+    local current = hit
+    while current and current ~= workspace do
+        local player = Players:GetPlayerFromCharacter(current)
+        if player then
+            return player, current
+        end
+        current = current.Parent
+    end
+    return nil, nil
+end
+
+local function isValidTriggerPart(hit)
+    local mode = Settings.TriggerTarget
+    if mode == "Head" then
+        return hit.Name == "Head"
+    elseif mode == "Torso" then
+        return hit.Name == "Torso"
+            or hit.Name == "UpperTorso"
+            or hit.Name == "LowerTorso"
+    end
+    return true
+end
+
+local function raycastTriggerTarget(camera, mousePosition)
+    local unitRay = camera:ViewportPointToRay(mousePosition.X, mousePosition.Y)
+    local direction = unitRay.Direction * Settings.TriggerMaxDistance
+
+    local ignoreList = {}
+    if LocalPlayer.Character then
+        table.insert(ignoreList, LocalPlayer.Character)
+    end
+
+    local rayParams = RaycastParams.new()
+    rayParams.FilterType = Enum.RaycastFilterType.Exclude
+    rayParams.IgnoreWater = true
+
+    for _ = 1, 5 do
+        rayParams.FilterDescendantsInstances = ignoreList
+        local result = workspace:Raycast(unitRay.Origin, direction, rayParams)
+        if not result then
+            return nil
+        end
+
+        local hit = result.Instance
+        local targetPlayer, targetChar = getPlayerFromHit(hit)
+        if targetPlayer and targetChar then
+            if isEnemy(targetPlayer, Settings.TriggerTeamCheck) then
+                local humanoid = targetChar:FindFirstChildOfClass("Humanoid")
+                if humanoid and humanoid.Health > 0 and isValidTriggerPart(hit) then
+                    return targetPlayer
+                end
+            end
+            return nil
+        end
+
+        if not hit.CanCollide and hit.Transparency >= 0.95 then
+            table.insert(ignoreList, hit)
+        else
+            return nil
+        end
+    end
+
+    return nil
+end
+
+local function fireTriggerShot(mousePosition, myCharacter)
+    if triggerClickActive then return end
+
+    if pressMouse1 and releaseMouse1 then
+        triggerClickActive = true
+        pcall(pressMouse1)
+        local holdDuration = math.min(0.02, Settings.TriggerCooldown * 0.5)
+        task.delay(holdDuration, function()
+            triggerClickActive = false
+            if not isShutdown then
+                pcall(releaseMouse1)
+            end
+        end)
+        return
+    end
+
+    if clickMouse1 then
+        pcall(clickMouse1)
+        return
+    end
+
+    local tool = myCharacter and myCharacter:FindFirstChildOfClass("Tool")
+    if tool then
+        pcall(function()
+            tool:Activate()
+        end)
+        return
+    end
+
+    if VirtualInputManager then
+        triggerClickActive = true
+        pcall(function()
+            VirtualInputManager:SendMouseButtonEvent(mousePosition.X, mousePosition.Y, 0, true, game, 1)
+        end)
+        local holdDuration = math.min(0.02, Settings.TriggerCooldown * 0.5)
+        task.delay(holdDuration, function()
+            triggerClickActive = false
+            if not isShutdown then
+                pcall(function()
+                    VirtualInputManager:SendMouseButtonEvent(mousePosition.X, mousePosition.Y, 0, false, game, 1)
+                end)
+            end
+        end)
+    end
+end
+
 local function getCharacterScreenBounds(camera, character)
     local minX, minY = math.huge, math.huge
     local maxX, maxY = -math.huge, -math.huge
@@ -2610,7 +2849,10 @@ trackConn(UserInputService.InputBegan:Connect(function(input, processed)
         end
     end
     if processed then return end
-    if input.KeyCode == Enum.KeyCode.F1 and isLoaded and isAuthenticated then
+    if (input.KeyCode == Enum.KeyCode.LeftAlt or input.KeyCode == Enum.KeyCode.RightAlt)
+        and isLoaded and isAuthenticated then
+        TriggerKeyHeld = true
+    elseif input.KeyCode == Enum.KeyCode.F1 and isLoaded and isAuthenticated then
         setMenuOpen(not menuOpen)
     elseif input.KeyCode == Enum.KeyCode.End then
         shutdownCheat()
@@ -2620,7 +2862,15 @@ end))
 trackConn(UserInputService.InputEnded:Connect(function(input)
     if input.UserInputType == Enum.UserInputType.MouseButton2 then
         Aiming = false
+    elseif input.KeyCode == Enum.KeyCode.LeftAlt or input.KeyCode == Enum.KeyCode.RightAlt then
+        TriggerKeyHeld = false
     end
+end))
+
+trackConn(UserInputService.WindowFocusReleased:Connect(function()
+    Aiming = false
+    TriggerKeyHeld = false
+    triggerHoverStart = nil
 end))
 
 -- ── POST-LOGIN FEATURE ACTIVATION ──────────────────────────────────────────
@@ -2867,14 +3117,6 @@ trackConn(RunService.RenderStepped:Connect(function()
         end
     end
 
-    if Settings.Aimbot and Aiming then
-        StatusLabel.Text = "status: aiming (" .. string.lower(Settings.AimMethod) .. ")"
-    elseif Settings.ESP or Settings.Aimbot or Settings.PotatoGraphics then
-        StatusLabel.Text = "status: active"
-    else
-        StatusLabel.Text = "status: idle"
-    end
-
     local screenSize = camera.ViewportSize
     local myCharacter = LocalPlayer.Character
     local myRoot = myCharacter and myCharacter:FindFirstChild("HumanoidRootPart")
@@ -2890,7 +3132,7 @@ trackConn(RunService.RenderStepped:Connect(function()
             and root and humanoid and myRoot
             and humanoid.Health > 0
             and playerDistance <= Settings.ESPRadius
-            and isEnemy(player)
+            and isEnemy(player, Settings.TeamCheck)
 
         if not active then
             hidePlayerESP(obj)
@@ -3012,6 +3254,7 @@ trackConn(RunService.RenderStepped:Connect(function()
     end
 
     -- AIMBOT
+    local aimbotMouseError = false
     if Settings.Aimbot and Aiming then
         local cameraCF = camera.CFrame
         local originPos = myRoot and myRoot.Position or cameraCF.Position
@@ -3057,13 +3300,58 @@ trackConn(RunService.RenderStepped:Connect(function()
                     local delta = bestScreenPos - mousePosition
                     moveMouseRel(delta.X * alpha, delta.Y * alpha)
                 else
-                    StatusLabel.Text = "status: mousemoverel n/a"
+                    aimbotMouseError = true
                 end
             else
                 local targetCF = CFrame.new(cameraCF.Position, bestTarget.Position)
                 camera.CFrame = cameraCF:Lerp(targetCF, alpha)
             end
         end
+    end
+
+    -- TRIGGERBOT
+    local triggerReady = false
+    if Settings.TriggerBot and not menuOpen and not UserInputService:GetFocusedTextBox() then
+        local mode = Settings.TriggerMode
+        if mode == "Always" then
+            triggerReady = true
+        elseif mode == "Hold (Alt)" then
+            triggerReady = TriggerKeyHeld
+        elseif mode == "Hold (RMB)" then
+            triggerReady = Aiming
+        end
+    end
+
+    local triggerTarget = nil
+    if triggerReady then
+        triggerTarget = raycastTriggerTarget(camera, mousePosition)
+        if triggerTarget then
+            if not triggerHoverStart then
+                triggerHoverStart = now
+            end
+            if (now - triggerHoverStart) >= Settings.TriggerDelay
+                and (now - lastTriggerShot) >= Settings.TriggerCooldown then
+                lastTriggerShot = now
+                fireTriggerShot(mousePosition, myCharacter)
+            end
+        else
+            triggerHoverStart = nil
+        end
+    else
+        triggerHoverStart = nil
+    end
+
+    -- FOOTER STATUS
+    if aimbotMouseError then
+        StatusLabel.Text = "status: mousemoverel n/a"
+    elseif triggerTarget then
+        StatusLabel.Text = "status: triggerbot"
+    elseif Settings.Aimbot and Aiming then
+        StatusLabel.Text = "status: aiming (" .. string.lower(Settings.AimMethod) .. ")"
+    elseif Settings.ESP or Settings.Aimbot or Settings.TriggerBot or Settings.PotatoGraphics then
+        StatusLabel.Text = "status: active"
+    else
+        StatusLabel.Text = "status: idle"
     end
 end))
 
