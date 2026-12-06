@@ -21,9 +21,9 @@ local Settings = {
     Tracers = true,
     ESPRadius = 1000, -- studs (max distance to render ESP)
     BoxFillOpacity = 0.1,
-    BoxColor = Color3.fromRGB(255, 40, 40),
-    SkeletonColor = Color3.fromRGB(235, 235, 240),
-    TracerColor = Color3.fromRGB(255, 40, 40),
+    BoxColor = Color3.fromRGB(156, 88, 255),
+    SkeletonColor = Color3.fromRGB(206, 174, 255),
+    TracerColor = Color3.fromRGB(156, 88, 255),
 
     Aimbot = true,
     VisibleOnly = true,
@@ -36,7 +36,7 @@ local Settings = {
     ShowFOV = true,
     FOVFill = true,
     FOVFillOpacity = 0.08,
-    FOVColor = Color3.fromRGB(232, 232, 232),
+    FOVColor = Color3.fromRGB(156, 88, 255),
 
     TriggerBot = false,
     TriggerTeamCheck = true,
@@ -52,19 +52,26 @@ local Settings = {
     Smoothness = 10
 }
 
--- ── AUTO-SAVE / AUTO-LOAD CONFIG ───────────────────────────────────────────
+-- ── AUTO-SAVE / AUTO-LOAD CONFIG & AUTH SESSION ────────────────────────────
 local CONFIG_FOLDER = "HiddenMistScriptz"
 local CONFIG_FILE = CONFIG_FOLDER .. "/config.json"
 local CONFIG_FLAT_FILE = "HiddenMistScriptz_config.json"
 local CONFIG_ATTR = "HiddenMistConfig"
 
+local AUTH_FILE = CONFIG_FOLDER .. "/auth.json"
+local AUTH_FLAT_FILE = "HiddenMistScriptz_auth.json"
+local AUTH_ATTR = "HiddenMistAuth"
+local AUTH_DURATION_SECONDS = 3600 -- 1 hour
+
 local hasFileIO = (type(writefile) == "function" and type(readfile) == "function")
 local hasFolderIO = (type(isfolder) == "function" and type(makefolder) == "function")
 local hasIsFile = (type(isfile) == "function")
+local hasDelFile = (type(delfile) == "function")
 
 local isShutdown = false
 local isLoaded = false
 local isAuthenticated = false
+local authExpiresAt = nil
 local featuresActivated = false
 local connections = {}
 
@@ -73,15 +80,118 @@ local function trackConn(conn)
     return conn
 end
 
-local function getConfigPath()
+local function ensureConfigFolder()
     if hasFolderIO then
         local ok, exists = pcall(isfolder, CONFIG_FOLDER)
         if ok and not exists then
             pcall(makefolder, CONFIG_FOLDER)
         end
+        return true
+    end
+    return false
+end
+
+local function getConfigPath()
+    if ensureConfigFolder() then
         return CONFIG_FILE
     end
     return CONFIG_FLAT_FILE
+end
+
+local function getAuthPath()
+    if ensureConfigFolder() then
+        return AUTH_FILE
+    end
+    return AUTH_FLAT_FILE
+end
+
+local function readStoredText(filePath, attrName)
+    if hasFileIO then
+        local canRead = true
+        if hasIsFile then
+            local ok, exists = pcall(isfile, filePath)
+            canRead = (ok and exists == true)
+        end
+        if canRead then
+            local ok, data = pcall(readfile, filePath)
+            if ok and type(data) == "string" and #data > 0 then
+                return data
+            end
+        end
+    end
+
+    local ok, attr = pcall(function()
+        return LocalPlayer:GetAttribute(attrName)
+    end)
+    if ok and type(attr) == "string" and #attr > 0 then
+        return attr
+    end
+    return nil
+end
+
+local function saveAuthSession(expiresAt, issuedAt)
+    local payload = {
+        userId = LocalPlayer.UserId,
+        username = LocalPlayer.Name,
+        issuedAt = issuedAt,
+        expiresAt = expiresAt,
+    }
+    local ok, json = pcall(function()
+        return HttpService:JSONEncode(payload)
+    end)
+    if not ok or not json then return end
+
+    if hasFileIO then
+        pcall(writefile, getAuthPath(), json)
+    end
+    pcall(function()
+        LocalPlayer:SetAttribute(AUTH_ATTR, json)
+    end)
+end
+
+local function clearAuthSession()
+    if hasFileIO then
+        local path = getAuthPath()
+        if hasDelFile then
+            pcall(delfile, path)
+        else
+            pcall(writefile, path, "")
+        end
+    end
+    pcall(function()
+        LocalPlayer:SetAttribute(AUTH_ATTR, nil)
+    end)
+end
+
+local function loadAuthSession()
+    local raw = readStoredText(getAuthPath(), AUTH_ATTR)
+    if not raw then return false, nil end
+
+    local ok, decoded = pcall(function()
+        return HttpService:JSONDecode(raw)
+    end)
+    if not ok or type(decoded) ~= "table" then
+        clearAuthSession()
+        return false, nil
+    end
+
+    local sameAccount = (decoded.userId == LocalPlayer.UserId)
+        and (decoded.username == LocalPlayer.Name)
+    local issuedAt = decoded.issuedAt
+    local expiresAt = decoded.expiresAt
+
+    if not sameAccount or type(issuedAt) ~= "number" or type(expiresAt) ~= "number" then
+        clearAuthSession()
+        return false, nil
+    end
+
+    local nowUnix = os.time()
+    if nowUnix >= issuedAt and nowUnix < expiresAt and (expiresAt - nowUnix) <= AUTH_DURATION_SECONDS then
+        return true, expiresAt
+    end
+
+    clearAuthSession()
+    return false, nil
 end
 
 local function encodeSettings()
@@ -133,32 +243,7 @@ local function scheduleSave()
 end
 
 local function loadSettings()
-    local raw = nil
-
-    if hasFileIO then
-        local path = getConfigPath()
-        local canRead = true
-        if hasIsFile then
-            local ok, exists = pcall(isfile, path)
-            canRead = (ok and exists == true)
-        end
-        if canRead then
-            local ok, data = pcall(readfile, path)
-            if ok and type(data) == "string" and #data > 0 then
-                raw = data
-            end
-        end
-    end
-
-    if not raw then
-        local ok, attr = pcall(function()
-            return LocalPlayer:GetAttribute(CONFIG_ATTR)
-        end)
-        if ok and type(attr) == "string" and #attr > 0 then
-            raw = attr
-        end
-    end
-
+    local raw = readStoredText(getConfigPath(), CONFIG_ATTR)
     if not raw then return end
 
     local ok, decoded = pcall(function()
@@ -450,39 +535,40 @@ local R6Bones = {
 
 local MAX_SKELETON_LINES = #R15Bones
 
--- ── THEME ──────────────────────────────────────────────────────────────────
+-- ── THEME (PURPLE & BLACK) ─────────────────────────────────────────────────
 local Theme = {
-    Bg         = Color3.fromRGB(10, 10, 10),  -- #0a0a0a
-    BgTopFoot  = Color3.fromRGB(16, 16, 16),  -- #101010
-    BgRail     = Color3.fromRGB(13, 13, 13),  -- #0d0d0d
-    BgSub      = Color3.fromRGB(11, 11, 11),  -- #0b0b0b
-    BgElevated = Color3.fromRGB(20, 20, 20),  -- #141414
-    BgTabOn    = Color3.fromRGB(26, 26, 26),  -- #1a1a1a
-    Border     = Color3.fromRGB(51, 51, 51),  -- #333333
-    BorderSub  = Color3.fromRGB(42, 42, 42),  -- #2a2a2a
-    Divider    = Color3.fromRGB(24, 24, 24),  -- #181818
-    Text       = Color3.fromRGB(232, 232, 232),-- #e8e8e8
-    TextWhite  = Color3.fromRGB(255, 255, 255),-- #ffffff
-    TextMuted  = Color3.fromRGB(138, 138, 138),-- #8a8a8a
-    TextDim    = Color3.fromRGB(90, 90, 90),  -- #5a5a5a
-    TextHex    = Color3.fromRGB(106, 106, 106),-- #6a6a6a
-    Accent     = Color3.fromRGB(232, 232, 232),-- #e8e8e8
-    AccentDark = Color3.fromRGB(10, 10, 10),  -- #0a0a0a
-    ToggleOff  = Color3.fromRGB(34, 34, 34),  -- #222222
-    ToggleBdr  = Color3.fromRGB(58, 58, 58),  -- #3a3a3a
-    Track      = Color3.fromRGB(32, 32, 32),
-    Error      = Color3.fromRGB(255, 65, 65),
-    Success    = Color3.fromRGB(80, 225, 135),
-    PurpleGlow = Color3.fromRGB(156, 88, 255),
+    Bg         = Color3.fromRGB(7, 6, 10),    -- #07060a
+    BgTopFoot  = Color3.fromRGB(12, 9, 18),   -- #0c0912
+    BgRail     = Color3.fromRGB(9, 7, 14),    -- #09070e
+    BgSub      = Color3.fromRGB(8, 6, 12),    -- #08060c
+    BgElevated = Color3.fromRGB(17, 13, 26),  -- #110d1a
+    BgTabOn    = Color3.fromRGB(30, 19, 48),  -- #1e1330
+    Border     = Color3.fromRGB(88, 54, 142), -- #58368e
+    BorderSub  = Color3.fromRGB(56, 35, 92),  -- #38235c
+    Divider    = Color3.fromRGB(28, 19, 44),  -- #1c132c
+    Text       = Color3.fromRGB(228, 214, 255),-- #e4d6ff
+    TextWhite  = Color3.fromRGB(246, 238, 255),-- #f6eeff
+    TextMuted  = Color3.fromRGB(158, 136, 196),-- #9e88c4
+    TextDim    = Color3.fromRGB(108, 86, 145),-- #6c5691
+    TextHex    = Color3.fromRGB(132, 106, 174),-- #846aae
+    Accent     = Color3.fromRGB(156, 88, 255),-- #9c58ff
+    AccentHover= Color3.fromRGB(184, 128, 255),-- #b880ff
+    AccentDark = Color3.fromRGB(8, 6, 12),    -- #08060c
+    ToggleOff  = Color3.fromRGB(24, 17, 38),  -- #181126
+    ToggleBdr  = Color3.fromRGB(72, 46, 118), -- #482e76
+    Track      = Color3.fromRGB(26, 19, 40),  -- #1a1328
+    Error      = Color3.fromRGB(225, 65, 145),-- #e14191
+    Success    = Color3.fromRGB(185, 120, 255),-- #b978ff
+    PurpleGlow = Color3.fromRGB(156, 88, 255),-- #9c58ff
 }
 
 local ColorPalette = {
-    Color3.fromRGB(232, 232, 232), -- #E8E8E8
-    Color3.fromRGB(255, 65, 65),   -- #FF4141
-    Color3.fromRGB(90, 200, 250),  -- #5AC8FA
-    Color3.fromRGB(80, 225, 135),  -- #50E187
-    Color3.fromRGB(255, 210, 75),  -- #FFD24B
+    Color3.fromRGB(156, 88, 255),  -- #9C58FF
     Color3.fromRGB(190, 130, 255), -- #BE82FF
+    Color3.fromRGB(115, 45, 220),  -- #732DDC
+    Color3.fromRGB(206, 174, 255), -- #CEAEFF
+    Color3.fromRGB(90, 200, 250),  -- #5AC8FA
+    Color3.fromRGB(232, 232, 232), -- #E8E8E8
 }
 
 local function addStroke(parent, color, thickness)
@@ -533,8 +619,8 @@ local function addScanlineOverlay(parent, heightPx, zIndex)
         local line = Instance.new("Frame")
         line.Position = UDim2.fromOffset(0, sy)
         line.Size = UDim2.new(1, 0, 0, 1)
-        line.BackgroundColor3 = Theme.TextWhite
-        line.BackgroundTransparency = 0.965
+        line.BackgroundColor3 = Theme.PurpleGlow
+        line.BackgroundTransparency = 0.96
         line.BorderSizePixel = 0
         line.Parent = overlay
     end
@@ -549,19 +635,19 @@ local function createAnimatedLogo(parent, pos, sizePx)
     local tile = Instance.new("Frame")
     tile.Size = UDim2.fromOffset(sizePx, sizePx)
     tile.Position = pos
-    tile.BackgroundColor3 = Color3.fromRGB(11, 11, 13)
+    tile.BackgroundColor3 = Color3.fromRGB(8, 6, 12)
     tile.BorderSizePixel = 0
     tile.ClipsDescendants = true
     tile.Parent = parent
     addCorner(tile, math.max(4, math.floor(6 * s + 0.5)))
-    addStroke(tile, Color3.fromRGB(48, 48, 54), 1)
+    addStroke(tile, Theme.Border, 1)
 
     local sweepH = math.max(2, math.floor(3 * s + 0.5))
     local scanSweep = Instance.new("Frame")
     scanSweep.Position = UDim2.fromOffset(0, 0)
     scanSweep.Size = UDim2.new(1, 0, 0, sweepH)
-    scanSweep.BackgroundColor3 = Color3.fromRGB(140, 105, 190)
-    scanSweep.BackgroundTransparency = 0.86
+    scanSweep.BackgroundColor3 = Theme.PurpleGlow
+    scanSweep.BackgroundTransparency = 0.82
     scanSweep.BorderSizePixel = 0
     scanSweep.ZIndex = 1
     scanSweep.Parent = tile
@@ -586,17 +672,17 @@ local function createAnimatedLogo(parent, pos, sizePx)
         holder.ZIndex = 2
         holder.Parent = tile
 
-        local redGhost = Instance.new("Frame")
-        redGhost.Position = UDim2.fromOffset(-math.max(1, math.floor(1 * s + 0.5)), math.max(1, math.floor(1 * s + 0.5)))
-        redGhost.Size = UDim2.fromScale(1, 1)
-        redGhost.BackgroundColor3 = Color3.fromRGB(220, 36, 52)
-        redGhost.BorderSizePixel = 0
-        redGhost.Parent = holder
-        addCorner(redGhost, math.max(1, math.floor(2 * s + 0.5)))
+        local shadowGhost = Instance.new("Frame")
+        shadowGhost.Position = UDim2.fromOffset(-math.max(1, math.floor(1 * s + 0.5)), math.max(1, math.floor(1 * s + 0.5)))
+        shadowGhost.Size = UDim2.fromScale(1, 1)
+        shadowGhost.BackgroundColor3 = Color3.fromRGB(92, 34, 178)
+        shadowGhost.BorderSizePixel = 0
+        shadowGhost.Parent = holder
+        addCorner(shadowGhost, math.max(1, math.floor(2 * s + 0.5)))
 
         local purpleBody = Instance.new("Frame")
         purpleBody.Size = UDim2.fromScale(1, 1)
-        purpleBody.BackgroundColor3 = Color3.fromRGB(156, 88, 255)
+        purpleBody.BackgroundColor3 = Color3.fromRGB(168, 102, 255)
         purpleBody.BorderSizePixel = 0
         purpleBody.Parent = holder
         addCorner(purpleBody, math.max(1, math.floor(2 * s + 0.5)))
@@ -605,13 +691,13 @@ local function createAnimatedLogo(parent, pos, sizePx)
         pupil.AnchorPoint = Vector2.new(0.5, 0.5)
         pupil.Position = UDim2.fromScale(pupilOffsetX, 0.5)
         pupil.Size = UDim2.fromOffset(pupilW, pupilH)
-        pupil.BackgroundColor3 = Color3.fromRGB(10, 10, 12)
+        pupil.BackgroundColor3 = Color3.fromRGB(7, 5, 10)
         pupil.BorderSizePixel = 0
         pupil.Parent = purpleBody
 
         return {
             Holder = holder,
-            RedGhost = redGhost,
+            ShadowGhost = shadowGhost,
             Pupil = pupil,
             BaseX = cx,
             BaseY = cy,
@@ -647,24 +733,24 @@ local function createAnimatedLogo(parent, pos, sizePx)
         barHolder.ZIndex = 2
         barHolder.Parent = tile
 
-        local redEdge = Instance.new("Frame")
-        redEdge.Position = UDim2.fromOffset(-math.max(1, math.floor(1 * s + 0.5)), 0)
-        redEdge.Size = UDim2.fromScale(1, 1)
-        redEdge.BackgroundColor3 = Color3.fromRGB(220, 38, 54)
-        redEdge.BorderSizePixel = 0
-        redEdge.Parent = barHolder
-        addCorner(redEdge, 99)
+        local violetEdge = Instance.new("Frame")
+        violetEdge.Position = UDim2.fromOffset(-math.max(1, math.floor(1 * s + 0.5)), 0)
+        violetEdge.Size = UDim2.fromScale(1, 1)
+        violetEdge.BackgroundColor3 = Color3.fromRGB(108, 44, 204)
+        violetEdge.BorderSizePixel = 0
+        violetEdge.Parent = barHolder
+        addCorner(violetEdge, 99)
 
-        local whiteBar = Instance.new("Frame")
-        whiteBar.Size = UDim2.fromScale(1, 1)
-        whiteBar.BackgroundColor3 = Color3.fromRGB(238, 238, 240)
-        whiteBar.BorderSizePixel = 0
-        whiteBar.Parent = barHolder
-        addCorner(whiteBar, 99)
+        local lavenderBar = Instance.new("Frame")
+        lavenderBar.Size = UDim2.fromScale(1, 1)
+        lavenderBar.BackgroundColor3 = Color3.fromRGB(205, 165, 255)
+        lavenderBar.BorderSizePixel = 0
+        lavenderBar.Parent = barHolder
+        addCorner(lavenderBar, 99)
 
         table.insert(mistBars, {
             Holder = barHolder,
-            RedEdge = redEdge,
+            VioletEdge = violetEdge,
             Cfg = scaledCfg,
         })
     end
@@ -673,7 +759,7 @@ local function createAnimatedLogo(parent, pos, sizePx)
         local scan = Instance.new("Frame")
         scan.Position = UDim2.fromOffset(0, sy)
         scan.Size = UDim2.new(1, 0, 0, 1)
-        scan.BackgroundColor3 = Color3.fromRGB(8, 8, 10)
+        scan.BackgroundColor3 = Color3.fromRGB(6, 4, 10)
         scan.BackgroundTransparency = 0.65
         scan.BorderSizePixel = 0
         scan.ZIndex = 4
@@ -712,14 +798,14 @@ local function updateAnimatedLogo(logo, now)
     local pupilH = isBlink and logo.PupilBlinkH or logo.PupilH
     local glitchUnit = math.max(2, math.floor(2 * s + 0.5))
     local glitchX = isGlitch and ((math.floor(now * 60) % 2 == 0) and glitchUnit or -glitchUnit) or 0
-    local redShift = isGlitch and -glitchUnit or -math.max(1, math.floor(1 * s + 0.5))
-    local redDrop = math.max(1, math.floor(1 * s + 0.5))
+    local shadowShift = isGlitch and -glitchUnit or -math.max(1, math.floor(1 * s + 0.5))
+    local shadowDrop = math.max(1, math.floor(1 * s + 0.5))
 
     for idx, eye in ipairs(logo.Eyes) do
         local dir = (idx == 1) and 1 or -1
         eye.Holder.Position = UDim2.fromOffset(eye.BaseX + glitchX * dir, eye.BaseY)
         eye.Holder.Size = UDim2.fromOffset(logo.EyeW, eyeH)
-        eye.RedGhost.Position = UDim2.fromOffset(redShift, redDrop)
+        eye.ShadowGhost.Position = UDim2.fromOffset(shadowShift, shadowDrop)
         eye.Pupil.Size = UDim2.fromOffset(logo.PupilW, pupilH)
     end
 
@@ -728,7 +814,7 @@ local function updateAnimatedLogo(logo, now)
         local sway = math.sin(now * cfg.speed + cfg.phase) * cfg.amp
         local jx = isGlitch and (((i % 2 == 0) and glitchUnit or -glitchUnit)) or 0
         bar.Holder.Position = UDim2.fromOffset(cfg.baseX + sway + jx, cfg.y)
-        bar.RedEdge.Position = UDim2.fromOffset(redShift, 0)
+        bar.VioletEdge.Position = UDim2.fromOffset(shadowShift, 0)
     end
 end
 
@@ -771,8 +857,8 @@ local function createGlitchTitle(parent, pos, size, textSize)
     local s2Y = math.max(10, math.floor(size.Y.Offset * 0.57))
     local sliceH = math.max(4, math.floor(size.Y.Offset * 0.18))
 
-    local s1Clip, s1Lbl = makeSlice(s1Y, sliceH, Color3.fromRGB(122, 122, 122))
-    local s2Clip, s2Lbl = makeSlice(s2Y, sliceH, Color3.fromRGB(255, 255, 255))
+    local s1Clip, s1Lbl = makeSlice(s1Y, sliceH, Theme.PurpleGlow)
+    local s2Clip, s2Lbl = makeSlice(s2Y, sliceH, Color3.fromRGB(214, 175, 255))
 
     return {
         Main = mainLbl,
@@ -1243,7 +1329,7 @@ addCorner(LoginBtn, 4)
 
 LoginBtn.MouseEnter:Connect(function()
     if LoginBtn.Active then
-        LoginBtn.BackgroundColor3 = Theme.TextWhite
+        LoginBtn.BackgroundColor3 = Theme.AccentHover
     end
 end)
 LoginBtn.MouseLeave:Connect(function()
@@ -1377,8 +1463,8 @@ local function makeCreditSlice(sliceY, sliceH, color)
     return clip, lbl
 end
 
-local c1Clip, c1Lbl = makeCreditSlice(4, 4, Color3.fromRGB(122, 122, 122))
-local c2Clip, c2Lbl = makeCreditSlice(12, 4, Color3.fromRGB(255, 255, 255))
+local c1Clip, c1Lbl = makeCreditSlice(4, 4, Theme.PurpleGlow)
+local c2Clip, c2Lbl = makeCreditSlice(12, 4, Color3.fromRGB(214, 175, 255))
 
 -- Title, credit & Name ESP glitch loop (shared 0.14s cadence)
 task.spawn(function()
@@ -1551,7 +1637,7 @@ local function setMenuOpen(open)
             Main.Visible = true
         end
 
-        MainStroke.Color = Theme.PurpleGlow
+        MainStroke.Color = Theme.AccentHover
         ShutterSweep.Position = UDim2.fromOffset(0, -26)
         ShutterSweep.BackgroundTransparency = 0.55
         ShutterSweep.Visible = true
@@ -1649,7 +1735,7 @@ local function createPage(sectionComment)
     scroll.BackgroundTransparency = 1
     scroll.BorderSizePixel = 0
     scroll.ScrollBarThickness = 2
-    scroll.ScrollBarImageColor3 = Theme.Border
+    scroll.ScrollBarImageColor3 = Theme.PurpleGlow
     scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
     scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
     scroll.Visible = false
@@ -1957,7 +2043,7 @@ local function addColorPicker(parent, order, labelText, settingKey, onChange)
     swatch.BorderSizePixel = 0
     swatch.Parent = btn
     addCorner(swatch, 2)
-    addStroke(swatch, Color3.fromRGB(68, 68, 68), 1)
+    addStroke(swatch, Theme.Border, 1)
 
     local function refresh()
         local c = Settings[settingKey]
@@ -2016,6 +2102,7 @@ local function addInfoRow(parent, order, leftText, rightText)
     r.Parent = row
 
     addRowDivider(parent, order + 1)
+    return r
 end
 
 -- ── BUILD TABS & PAGES (ALL FEATURES PRESERVED) ────────────────────────────
@@ -2093,6 +2180,7 @@ addInfoRow(MiscPage, 40, "Aim key", "RMB")
 addInfoRow(MiscPage, 42, "Trigger key", "ALT / AUTO")
 addInfoRow(MiscPage, 45, "Shutdown key", "END")
 addInfoRow(MiscPage, 50, "Auto save", hasFileIO and "File" or "Session")
+local SessionInfoLabel = addInfoRow(MiscPage, 55, "Session", "locked")
 
 -- ── NAVIGATION (ICON RAIL + FLAT SIDEBAR) ──────────────────────────────────
 local Tabs = {
@@ -2178,7 +2266,7 @@ for i, tab in ipairs(Tabs) do
     local accentBar = Instance.new("Frame")
     accentBar.Position = UDim2.fromOffset(0, 0)
     accentBar.Size = UDim2.new(0, 2, 1, 0)
-    accentBar.BackgroundColor3 = Theme.TextWhite
+    accentBar.BackgroundColor3 = Theme.PurpleGlow
     accentBar.BorderSizePixel = 0
     accentBar.Visible = false
     accentBar.Parent = sBtn
@@ -2256,7 +2344,7 @@ for i = 1, 3 do
     orb.AnchorPoint = Vector2.new(0.5, 0.5)
     orb.Position = UDim2.fromScale(0.5 + 0.5 * math.cos(ang), 0.5 + 0.5 * math.sin(ang))
     orb.Size = UDim2.fromOffset(13, 13)
-    orb.BackgroundColor3 = Color3.fromRGB(16, 10, 28)
+    orb.BackgroundColor3 = Color3.fromRGB(10, 6, 18)
     orb.BackgroundTransparency = 0.2
     orb.BorderSizePixel = 0
     orb.ZIndex = 3
@@ -2334,10 +2422,10 @@ local function createPlayer(player)
     boxOutline.Parent = box
     addStroke(boxOutline, Color3.new(0, 0, 0), 1)
 
-    -- Vertical HP bar beside the character
+    -- Vertical HP bar beside the character (purple & black)
     local healthBg = Instance.new("Frame")
-    healthBg.BackgroundColor3 = Color3.fromRGB(10, 10, 10)
-    healthBg.BackgroundTransparency = 0.25
+    healthBg.BackgroundColor3 = Color3.fromRGB(8, 6, 12)
+    healthBg.BackgroundTransparency = 0.2
     healthBg.BorderSizePixel = 0
     healthBg.Visible = false
     healthBg.Parent = ESPContainer
@@ -2347,7 +2435,7 @@ local function createPlayer(player)
     healthFill.AnchorPoint = Vector2.new(0, 1)
     healthFill.Position = UDim2.fromScale(0, 1)
     healthFill.Size = UDim2.fromScale(1, 1)
-    healthFill.BackgroundColor3 = Theme.Success
+    healthFill.BackgroundColor3 = Theme.PurpleGlow
     healthFill.BorderSizePixel = 0
     healthFill.Parent = healthBg
 
@@ -2385,11 +2473,11 @@ local function createPlayer(player)
     pill.Size = UDim2.fromOffset(0, 22)
     pill.AutomaticSize = Enum.AutomaticSize.X
     pill.BackgroundColor3 = Theme.BgTopFoot
-    pill.BackgroundTransparency = 0.16
+    pill.BackgroundTransparency = 0.14
     pill.BorderSizePixel = 0
     pill.Parent = billboard
     addCorner(pill, 4)
-    addStroke(pill, Theme.BorderSub, 1)
+    addStroke(pill, Theme.Border, 1)
 
     local pillLayout = Instance.new("UIListLayout")
     pillLayout.FillDirection = Enum.FillDirection.Horizontal
@@ -2448,7 +2536,7 @@ local function createPlayer(player)
     nameSliceClip.Visible = false
     nameSliceClip.ZIndex = 3
     nameSliceClip.Parent = nameBox
-    local nameSliceLbl = makeNameText(nameSliceClip, Color3.fromRGB(220, 36, 52), -5, 1, 3)
+    local nameSliceLbl = makeNameText(nameSliceClip, Color3.fromRGB(195, 110, 255), -5, 1, 3)
 
     local sep = Instance.new("Frame")
     sep.Size = UDim2.fromOffset(1, 10)
@@ -2875,8 +2963,7 @@ end))
 
 -- ── POST-LOGIN FEATURE ACTIVATION ──────────────────────────────────────────
 local function activateFeatures()
-    if isShutdown or featuresActivated then return end
-    featuresActivated = true
+    if isShutdown then return end
 
     pcall(function()
         LocalPlayer.CameraMode = Enum.CameraMode.Classic
@@ -2886,11 +2973,14 @@ local function activateFeatures()
         setPotatoGraphics(true)
     end
 
-    for _, player in ipairs(Players:GetPlayers()) do
-        createPlayer(player)
+    if not featuresActivated then
+        featuresActivated = true
+        for _, player in ipairs(Players:GetPlayers()) do
+            createPlayer(player)
+        end
+        trackConn(Players.PlayerAdded:Connect(createPlayer))
+        trackConn(Players.PlayerRemoving:Connect(removePlayer))
     end
-    trackConn(Players.PlayerAdded:Connect(createPlayer))
-    trackConn(Players.PlayerRemoving:Connect(removePlayer))
 end
 
 -- ── LOGIN HANDLERS ─────────────────────────────────────────────────────────
@@ -2899,9 +2989,24 @@ local maskedTargetUser = maskUsername(LocalPlayer.Name)
 local isAutoTypingUser = false
 local isAuthBusy = false
 
-local function showLoginWindow()
+local function showLoginWindow(statusMsg)
     if isShutdown or not Gui.Parent or not LoginWindow.Parent then return end
 
+    isAuthBusy = false
+    isAutoTypingUser = false
+    LoginBtn.Active = true
+    LoginBtn.Text = "LOGIN"
+    LoginBtn.BackgroundColor3 = Theme.Accent
+    UserStroke.Color = Theme.BorderSub
+    PassStroke.Color = Theme.BorderSub
+    PasswordBox.Text = ""
+    refreshPasswordDisplay()
+    LoginStatusText.Text = statusMsg or "status: awaiting auth"
+    LoginStatusText.TextColor3 = Theme.TextDim
+    SessionInfoLabel.Text = "locked"
+
+    LoginScale.Scale = 0.94
+    LoginWindow.Position = UDim2.fromScale(0.5, 0.5)
     LoginWindow.Visible = true
     TweenService:Create(
         LoginScale,
@@ -2919,10 +3024,42 @@ local function showLoginWindow()
             task.wait(0.025)
         end
         isAutoTypingUser = false
-        if not isShutdown and PasswordBox.Parent then
+        if not isShutdown and PasswordBox.Parent and LoginWindow.Visible then
             PasswordBox:CaptureFocus()
         end
     end)
+end
+
+local function expireAuthSession()
+    if isShutdown or not isAuthenticated then return end
+    isAuthenticated = false
+    isLoaded = false
+    authExpiresAt = nil
+    Aiming = false
+    TriggerKeyHeld = false
+    triggerHoverStart = nil
+    if triggerClickActive and releaseMouse1 then
+        triggerClickActive = false
+        pcall(releaseMouse1)
+    end
+
+    FOVCircle.Visible = false
+    for _, obj in pairs(Objects) do
+        hidePlayerESP(obj)
+    end
+
+    if Settings.PotatoGraphics then
+        setPotatoGraphics(false)
+    end
+
+    cancelMenuTweens()
+    menuOpen = false
+    Main.Visible = false
+    ShutterSweep.Visible = false
+    MainStroke.Color = Theme.Border
+
+    clearAuthSession()
+    showLoginWindow("status: session expired")
 end
 
 local function shakeLoginWindow()
@@ -2957,6 +3094,10 @@ local function attemptLogin()
         LoginStatusText.TextColor3 = Theme.Success
         LoginBtn.Text = "UNLOCKED"
 
+        local nowUnix = os.time()
+        authExpiresAt = nowUnix + AUTH_DURATION_SECONDS
+        saveAuthSession(authExpiresAt, nowUnix)
+
         task.wait(0.22)
         if isShutdown or not Gui.Parent then return end
 
@@ -2970,8 +3111,9 @@ local function attemptLogin()
         if isShutdown or not Gui.Parent then return end
 
         if LoginWindow and LoginWindow.Parent then
-            LoginWindow:Destroy()
+            LoginWindow.Visible = false
         end
+        isAuthBusy = false
 
         isAuthenticated = true
         isLoaded = true
@@ -3016,10 +3158,16 @@ task.spawn(function()
         { Scale = 1 }
     ):Play()
 
+    local hasSavedSession, savedExpiresAt = loadAuthSession()
+
     local stages = {
         { target = 0.25, duration = 0.30, text = "// loading saved config..." },
         { target = 0.58, duration = 0.35, text = "// preparing menu modules..." },
-        { target = 0.88, duration = 0.40, text = "// initializing auth gate..." },
+        {
+            target = 0.88,
+            duration = 0.40,
+            text = hasSavedSession and "// restoring active session..." or "// initializing auth gate...",
+        },
         { target = 1.00, duration = 0.30, text = "// ready" },
     }
 
@@ -3046,7 +3194,7 @@ task.spawn(function()
         LoaderPercentLabel.Text = math.floor(progress * 100 + 0.5) .. "%"
     end
 
-    LoaderStatusText.Text = "status: ready"
+    LoaderStatusText.Text = hasSavedSession and "status: session valid" or "status: ready"
     task.wait(0.22)
     if isShutdown or not Gui.Parent or not Loader.Parent then return end
 
@@ -3063,7 +3211,17 @@ task.spawn(function()
         Loader:Destroy()
     end
 
-    showLoginWindow()
+    -- Re-check expiry right before opening in case the 1h mark elapsed during boot
+    local stillValid, validExpiresAt = loadAuthSession()
+    if stillValid and validExpiresAt then
+        authExpiresAt = validExpiresAt
+        isAuthenticated = true
+        isLoaded = true
+        activateFeatures()
+        setMenuOpen(true)
+    else
+        showLoginWindow("status: awaiting auth")
+    end
 end)
 
 -- ── MAIN LOOP ──────────────────────────────────────────────────────────────
@@ -3071,6 +3229,7 @@ local fovOuterAngle = 0
 local fovSweepAngle = 0
 local fovNodeAngle = 0
 local lastFrameTime = os.clock()
+local lastSessionLabelText = ""
 
 trackConn(RunService.RenderStepped:Connect(function()
     if isShutdown then return end
@@ -3090,6 +3249,24 @@ trackConn(RunService.RenderStepped:Connect(function()
     end
 
     if not isLoaded or not isAuthenticated then return end
+
+    -- Enforce 1-hour session expiration while running
+    if authExpiresAt then
+        local remaining = authExpiresAt - os.time()
+        if remaining <= 0 then
+            expireAuthSession()
+            return
+        end
+        if Main.Visible then
+            local mins = math.floor(remaining / 60)
+            local secs = remaining % 60
+            local text = string.format("%dm %02ds", mins, secs)
+            if text ~= lastSessionLabelText then
+                lastSessionLabelText = text
+                SessionInfoLabel.Text = text
+            end
+        end
+    end
 
     local camera = workspace.CurrentCamera
     if not camera then return end
@@ -3197,9 +3374,9 @@ trackConn(RunService.RenderStepped:Connect(function()
                 local hpRatio = math.clamp(humanoid.Health / math.max(humanoid.MaxHealth, 1), 0, 1)
                 local hpColor
                 if hpRatio >= 0.5 then
-                    hpColor = Color3.fromRGB(255, 210, 75):Lerp(Theme.Success, (hpRatio - 0.5) * 2)
+                    hpColor = Color3.fromRGB(135, 62, 225):Lerp(Color3.fromRGB(190, 130, 255), (hpRatio - 0.5) * 2)
                 else
-                    hpColor = Theme.Error:Lerp(Color3.fromRGB(255, 210, 75), hpRatio * 2)
+                    hpColor = Color3.fromRGB(95, 28, 115):Lerp(Color3.fromRGB(135, 62, 225), hpRatio * 2)
                 end
 
                 obj.HealthBg.Position = UDim2.fromOffset(minX - 7, minY)
